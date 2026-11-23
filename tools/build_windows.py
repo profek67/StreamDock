@@ -26,9 +26,15 @@ def publish_executable(compiled, destination):
 
 
 def main():
-    compiler = Path(os.environ["WINDIR"]) / "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
-    if not compiler.is_file():
-        raise SystemExit("The Windows .NET Framework 4 compiler is required to build the installer.")
+    framework = Path(os.environ["WINDIR"]) / "Microsoft.NET/Framework64/v4.0.30319"
+    compiler = framework / "csc.exe"
+    wpf = [
+        framework / "WPF" / name
+        for name in ("WindowsBase.dll", "PresentationCore.dll", "PresentationFramework.dll")
+    ]
+    if not compiler.is_file() or not all(library.is_file() for library in wpf):
+        raise SystemExit("The Windows .NET Framework 4 WPF toolchain is required to build StreamDock.")
+    wpf_references = ["/r:System.Xaml.dll", *(f"/r:{library}" for library in wpf)]
 
     manifest = json.loads((ROOT / "browser/manifest.json").read_text(encoding="utf-8"))
     public_key = base64.b64decode(manifest["key"], validate=True)
@@ -48,10 +54,12 @@ def main():
             "}\n",
             encoding="utf-8",
         )
-        forms = [str(compiler), "/nologo", "/optimize+", "/target:winexe", "/main:Program",
-                 "/r:System.Windows.Forms.dll", "/r:System.Drawing.dll", "/r:System.Web.Extensions.dll"]
-        form_sources = list(map(str, sorted(DESKTOP.glob("*.cs"))))
-        run([*forms, f"/out:{build / 'StreamDock.exe'}", *form_sources], check=True)
+        app = [str(compiler), "/nologo", "/optimize+", "/target:winexe", "/main:Program",
+               "/r:System.Web.Extensions.dll", "/r:Microsoft.CSharp.dll", *wpf_references]
+        views = [f"/resource:{view},StreamDock.Views.{view.name}" for view in sorted((DESKTOP / "Views").glob("*.xaml"))]
+        desktop_sources = list(map(str, sorted(DESKTOP.glob("*.cs"))))
+        python_runtime = str(SOURCES / "PythonRuntime.cs")
+        run([*app, f"/out:{build / 'StreamDock.exe'}", *views, *desktop_sources], check=True)
         run([str(compiler), "/nologo", "/optimize+", "/target:exe", "/main:BrowserHost",
              f"/out:{build / 'StreamDockBrowserHost.exe'}", "/r:System.Web.Extensions.dll",
              str(identity), str(SOURCES / "Launchers.cs")], check=True)
@@ -69,13 +77,12 @@ def main():
         output = dist / f"StreamDock-Setup-{version}.exe"
         compiled = build / output.name
         run([str(compiler), "/nologo", "/optimize+", "/target:winexe", f"/out:{compiled}",
-             "/r:System.Web.Extensions.dll", "/r:System.Windows.Forms.dll", "/r:System.IO.Compression.dll",
+             "/r:System.Web.Extensions.dll", "/r:System.IO.Compression.dll", *wpf_references,
              "/r:Microsoft.CSharp.dll", f"/resource:{payload},StreamDockPayload",
-             str(identity), str(SOURCES / "Setup.cs")], check=True)
+             str(identity), str(SOURCES / "Setup.cs"), python_runtime], check=True)
         publish_executable(compiled, output)
         portable = build / "StreamDock-Portable.exe"
-        run([*forms, "/define:PORTABLE", f"/out:{portable}", "/r:System.IO.Compression.dll", "/r:Microsoft.CSharp.dll",
-             *form_sources, str(identity), str(SOURCES / "Setup.cs")], check=True)
+        run([*app, "/define:PORTABLE", f"/out:{portable}", *views, *desktop_sources, python_runtime], check=True)
         project_launcher = ROOT / "StreamDock.exe"
         publish_executable(portable, project_launcher)
         publish_executable(portable, dist / portable.name)

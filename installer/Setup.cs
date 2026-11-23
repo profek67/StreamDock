@@ -1,12 +1,10 @@
 using System;
-using System.Collections.Generic;
-using System.Diagnostics;
 using System.IO;
 using System.IO.Compression;
 using System.Reflection;
 using System.Text;
 using System.Web.Script.Serialization;
-using System.Windows.Forms;
+using System.Windows;
 using Microsoft.Win32;
 
 internal static class Setup
@@ -21,10 +19,10 @@ internal static class Setup
         try
         {
             if (stage == null && MessageBox.Show("Install StreamDock for your Windows account?",
-                "StreamDock Setup", MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK)
+                "StreamDock Setup", MessageBoxButton.OKCancel, MessageBoxImage.Question) != MessageBoxResult.OK)
                 return 0;
 
-            string python = FindPython(Option(args, "--python"));
+            string python = PythonRuntime.Find(Option(args, "--python"));
             string data = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
             string root = Path.GetFullPath(stage ?? Path.Combine(data, "Programs", "StreamDock"));
             if (stage == null)
@@ -50,7 +48,7 @@ internal static class Setup
         catch (Exception error)
         {
             if (stage == null)
-                MessageBox.Show(error.Message, "StreamDock Setup", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                MessageBox.Show(error.Message, "StreamDock Setup", MessageBoxButton.OK, MessageBoxImage.Error);
             else
                 Console.Error.WriteLine(error.Message);
             return 1;
@@ -61,73 +59,6 @@ internal static class Setup
     {
         int index = Array.IndexOf(args, name);
         return index >= 0 && index + 1 < args.Length ? args[index + 1] : null;
-    }
-
-    internal static string FindPython(string requested)
-    {
-        IEnumerable<string> candidates = requested == null ? PythonCandidates() : new[] { requested };
-        foreach (string path in candidates)
-        {
-            if (!File.Exists(path)) continue;
-            try
-            {
-                using (var check = Process.Start(new ProcessStartInfo
-                {
-                    FileName = Path.GetFullPath(path),
-                    Arguments = "-I -B -c \"import sys; assert sys.version_info >= (3, 10)\"",
-                    UseShellExecute = false,
-                    CreateNoWindow = true
-                }))
-                {
-                    if (!check.WaitForExit(6000)) check.Kill();
-                    else if (check.ExitCode == 0) return Path.GetFullPath(path);
-                }
-            }
-            catch (System.ComponentModel.Win32Exception) { }
-        }
-        throw new InvalidOperationException("StreamDock needs Python 3.10 or newer. Install Python, "
-            + "then run this installer again. If Python is already installed, use --python followed by the full path to python.exe.");
-    }
-
-    private static IEnumerable<string> PythonCandidates()
-    {
-        foreach (string path in RegisteredPythonCandidates())
-            yield return path;
-        foreach (string directory in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(';'))
-        {
-            string candidate = directory.Trim().Trim('"');
-            if (candidate.Length != 0 && !candidate.EndsWith("\\WindowsApps", StringComparison.OrdinalIgnoreCase))
-                yield return Path.Combine(candidate, "python.exe");
-        }
-    }
-
-    private static List<string> RegisteredPythonCandidates()
-    {
-        var candidates = new List<string>();
-        foreach (RegistryHive hive in new[] { RegistryHive.CurrentUser, RegistryHive.LocalMachine })
-        foreach (RegistryView view in new[] { RegistryView.Registry64, RegistryView.Registry32 })
-        {
-            try
-            {
-                using (RegistryKey baseKey = RegistryKey.OpenBaseKey(hive, view))
-                using (RegistryKey core = baseKey.OpenSubKey(@"Software\Python\PythonCore"))
-                {
-                    if (core == null) continue;
-                    foreach (string name in core.GetSubKeyNames())
-                    using (RegistryKey path = core.OpenSubKey(name + "\\InstallPath"))
-                    {
-                        if (path == null) continue;
-                        string executable = path.GetValue("ExecutablePath") as string;
-                        string directory = path.GetValue("") as string;
-                        if (!String.IsNullOrEmpty(executable)) candidates.Add(executable);
-                        else if (!String.IsNullOrEmpty(directory)) candidates.Add(Path.Combine(directory, "python.exe"));
-                    }
-                }
-            }
-            catch (System.Security.SecurityException) { }
-            catch (UnauthorizedAccessException) { }
-        }
-        return candidates;
     }
 
     private static void Stage(string root, string python)

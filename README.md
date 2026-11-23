@@ -4,7 +4,7 @@ StreamDock is a Windows desktop download manager for direct HTTP and HTTPS links
 
 ## Install on Windows
 
-Run `dist\StreamDock-Setup-0.7.0.exe`. StreamDock uses Windows Forms for the desktop interface and Python 3.10 or newer for transfers. The installer installs StreamDock for your Windows account and adds it to Start and Installed apps. It leaves history, saved parts, and downloads available if you uninstall. The installer is unsigned.
+Run `dist\StreamDock-Setup-0.8.0.exe`. StreamDock uses Windows Presentation Foundation (WPF) for the desktop interface and Python 3.10 or newer for transfers. The installer installs StreamDock for your Windows account and adds it to Start and Installed apps. It leaves history, saved parts, and downloads available if you uninstall. The installer is unsigned.
 
 ## Run from source
 
@@ -20,7 +20,7 @@ Choose **New download**, paste a link, select a folder, and pick a download meth
 
 **Time taken** shows the total time StreamDock spent working on a completed download, excluding the time it sat queued or paused. The **Completed** view shows the local finish time. Select a download for the full date and time. Older entries show when their history record was saved if duration and finish time were unavailable.
 
-The dashboard shows recent download speed, active downloads, and completed downloads. Select a transfer to see its progress and current stage. Segmented downloads show each part's measured progress, with arrow buttons to browse more than four parts. Normal downloads and single-stream fallbacks show Connect, Download, and Done. The interface follows the Windows animation setting.
+The dashboard shows recent download speed and counts for active, queued, and completed downloads. Filter the list in the sidebar or press **Ctrl+F** to search by file name. Select a transfer to see its progress and current stage. Segmented downloads show each part's measured progress, with arrow buttons to browse more than four parts. Normal downloads and single-stream fallbacks show Connect, Download, and Done.
 
 Segmented transfers require byte-range support and a strong ETag. StreamDock reuses saved parts after a pause or app restart when the server still returns the same ETag and size. If the server cannot provide safe ranges, StreamDock switches to one connection. Single-connection transfers restart from the beginning after an interruption. During parallel assembly, the destination drive needs room for both the saved parts and the complete file. The installed app stores history under `%LOCALAPPDATA%\StreamDock`.
 
@@ -40,4 +40,4 @@ The project phases cover the backend, transfer algorithm, desktop workflow, and 
 | --- | --- |
 | Run integration tests | `python -m unittest discover -s tests -v` |
 | Benchmark block and connection settings on a simulated local server | `python tools/benchmark.py` |
-| Build the Windows Forms app, portable launcher, and installer | `python tools/build_windows.py` |
+| Build the WPF app, portable launcher, and installer | `python tools/build_windows.py` |

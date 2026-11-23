@@ -1,0 +1,411 @@
+using System;
+using System.Collections.Generic;
+using System.Collections.ObjectModel;
+using System.ComponentModel;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Interop;
+using System.Windows.Markup;
+using System.Windows.Media;
+using System.Windows.Threading;
+
+internal static class Views
+{
+    public static T Load<T>(string file)
+    {
+        using (Stream source = typeof(Views).Assembly.GetManifestResourceStream("StreamDock.Views." + file + ".xaml"))
+            return (T)XamlReader.Load(source);
+    }
+
+    public static T Find<T>(this FrameworkElement root, string name) where T : FrameworkElement
+    {
+        return (T)root.FindName(name);
+    }
+}
+
+internal abstract class DisplayItem : INotifyPropertyChanged
+{
+    public event PropertyChangedEventHandler PropertyChanged;
+
+    protected void Changed<T>(T before, T after, string name)
+    {
+        if (!EqualityComparer<T>.Default.Equals(before, after) && PropertyChanged != null)
+            PropertyChanged(this, new PropertyChangedEventArgs(name));
+    }
+}
+
+internal sealed class TransferRow : DisplayItem
+{
+    public Transfer Job { get; private set; }
+    public string FileName { get { return Job.filename; } }
+    public string State { get { return Job.state; } }
+    public string Method { get { return Job.MethodLabel + (Job.total.HasValue ? "  ·  " + Readout.Bytes(Job.total.Value) : ""); } }
+    public double Progress { get { return Job.Progress; } }
+    public string ProgressText { get { return Job.total.HasValue || State == "Completed" ? (int)(100 * Progress) + "%" : Readout.Bytes(Job.downloaded); } }
+    public string TimeTaken { get { return State == "Completed" ? Readout.Duration(Job.elapsed_seconds) : "—"; } }
+    public string Rate { get { return rate; } }
+
+    private string rate;
+
+    public TransferRow(Transfer job) { Job = job; }
+
+    public void Update(Transfer next, bool history)
+    {
+        Transfer previous = Job;
+        string oldMethod = Method, oldProgress = ProgressText, oldDuration = TimeTaken, oldRate = rate;
+        Job = next;
+        rate = history && Job.completed_at.HasValue ? Readout.LocalDate(Job.completed_at.Value).ToString("HH:mm:ss")
+            : State == "Downloading" && Job.speed > 0 ? Readout.Bytes(Job.speed) + "/s" : "—";
+        Changed(previous.filename, FileName, "FileName");
+        Changed(previous.state, State, "State");
+        Changed(previous.Progress, Progress, "Progress");
+        Changed(oldMethod, Method, "Method");
+        Changed(oldProgress, ProgressText, "ProgressText");
+        Changed(oldDuration, TimeTaken, "TimeTaken");
+        Changed(oldRate, Rate, "Rate");
+    }
+}
+
+internal static class Readout
+{
+    public static string Bytes(double amount)
+    {
+        string[] units = { "B", "KiB", "MiB", "GiB", "TiB", "PiB" };
+        int unit = 0;
+        while (amount >= 1024 && unit < units.Length - 1) { amount /= 1024; unit++; }
+        return amount.ToString(unit == 0 ? "0" : "0.0") + " " + units[unit];
+    }
+
+    public static DateTime LocalDate(double stamp)
+    {
+        return new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc).AddSeconds(stamp).ToLocalTime();
+    }
+
+    public static string Duration(double? elapsed)
+    {
+        if (!elapsed.HasValue) return "—";
+        if (elapsed.Value < 0.1) return "<0.1 s";
+        if (elapsed.Value < 60) return elapsed.Value.ToString("0.0") + " s";
+        TimeSpan time = TimeSpan.FromSeconds(elapsed.Value);
+        return (int)time.TotalMinutes + "m " + time.Seconds.ToString("00") + "s";
+    }
+}
+
+internal sealed class Workspace
+{
+    internal Window Window { get; private set; }
+
+    private readonly Backend backend;
+    private readonly DataGrid grid;
+    private readonly ObservableCollection<TransferRow> visible = new ObservableCollection<TransferRow>();
+    private readonly Dictionary<string, TransferRow> rows = new Dictionary<string, TransferRow>();
+    private readonly Queue<double> samples = new Queue<double>();
+    private readonly DispatcherTimer timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(350) };
+    private readonly Button add, settings, action, folder;
+    private readonly TextBox search;
+    private readonly TransferInspector inspector;
+    private DashboardState snapshot;
+    private HashSet<string> completed;
+    private string filter = "All";
+    private string requestedSelection;
+    private string destination = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads");
+    private Window dialog;
+    private SettingsSheet openSettings;
+    private bool polling, updating, closing, allowClose, busy, disconnected;
+
+    public Workspace(Backend backend)
+    {
+        this.backend = backend;
+        Window = Views.Load<Window>("Dashboard");
+        grid = Window.Find<DataGrid>("TransferGrid");
+        grid.ItemsSource = visible;
+        add = Window.Find<Button>("AddButton");
+        settings = Window.Find<Button>("SettingsButton");
+        action = Window.Find<Button>("TransferAction");
+        folder = Window.Find<Button>("OpenFolder");
+        search = Window.Find<TextBox>("SearchInput");
+        inspector = new TransferInspector(Window);
+
+        foreach (string name in new[] { "AllNav", "ActiveNav", "PausedNav", "CompletedNav", "FailedNav" })
+        {
+            var tab = Window.Find<RadioButton>(name);
+            tab.Checked += delegate { filter = (string)tab.Tag; UpdateRows(true); };
+        }
+        search.TextChanged += delegate { UpdateRows(true); };
+        grid.SelectionChanged += delegate { if (!updating) UpdateInspector(); };
+        grid.MouseDoubleClick += delegate(object sender, MouseButtonEventArgs eventArgs)
+        {
+            var element = eventArgs.OriginalSource as DependencyObject;
+            if (element != null && ItemsControl.ContainerFromElement(grid, element) is DataGridRow)
+                OpenSelected(true);
+        };
+        grid.KeyDown += delegate(object sender, KeyEventArgs eventArgs)
+        {
+            if (eventArgs.Key == Key.Enter) { eventArgs.Handled = true; OpenSelected(true); }
+        };
+        add.Click += delegate { AddLink(null); };
+        settings.Click += delegate { ShowSettings(); };
+        action.Click += delegate { RunAction(); };
+        folder.Click += delegate { OpenSelected(false); };
+        Window.InputBindings.Add(new KeyBinding(new UICommand(() => AddLink(null)), Key.N, ModifierKeys.Control));
+        Window.InputBindings.Add(new KeyBinding(new UICommand(() => search.Focus()), Key.F, ModifierKeys.Control));
+        Window.Closing += Close;
+        Window.Loaded += async delegate { timer.Start(); await Poll(); };
+        timer.Tick += async delegate { await Poll(); };
+    }
+
+    private Transfer Selected
+    {
+        get { var row = grid.SelectedItem as TransferRow; return row == null ? null : row.Job; }
+    }
+
+    private void Text(string name, string value) { Window.Find<TextBlock>(name).Text = value; }
+    private void Post(Action callback) { Window.Dispatcher.BeginInvoke(callback); }
+
+    private async Task Poll()
+    {
+        if (closing || polling || disconnected) return;
+        polling = true;
+        try
+        {
+            DashboardState next = await backend.Request<DashboardState>(new { action = "snapshot" });
+            if (closing) return;
+            snapshot = next;
+            var finished = new HashSet<string>(next.jobs.Where(job => job.state == "Completed").Select(job => job.id));
+            if (completed != null && finished.Except(completed).Any()) Flash();
+            completed = finished;
+            UpdateMetrics();
+            UpdateRows(false);
+            add.IsEnabled = settings.IsEnabled = true;
+            if (openSettings != null) openSettings.ShowConnections(next.connections);
+            if (dialog == null && next.inbox != null)
+            {
+                BrowserLink link = next.inbox;
+                Post(() => AddLink(link));
+            }
+        }
+        catch (Exception error)
+        {
+            if (closing) return;
+            disconnected = true;
+            timer.Stop();
+            add.IsEnabled = settings.IsEnabled = false;
+            UpdateInspector();
+            Text("HeaderSummary", "Download engine disconnected");
+            Text("Footer", error.Message + " Reopen StreamDock to reconnect.");
+        }
+        finally { polling = false; }
+    }
+
+    private void UpdateMetrics()
+    {
+        Transfer[] current = snapshot.jobs;
+        int active = current.Count(job => job.state == "Downloading");
+        int queued = current.Count(job => job.state == "Queued");
+        double rate = current.Where(job => job.state == "Downloading").Sum(job => job.speed);
+        Text("HeaderSummary", active == 0 && queued == 0 ? "No transfers running" : active + " active  ·  " + queued + " queued");
+        Text("LiveRate", Readout.Bytes(rate) + "/s");
+        Text("ActiveCount", active.ToString());
+        Text("QueuedCount", queued.ToString());
+        Text("CompletedCount", completed.Count.ToString());
+        if (samples.Count == 32) samples.Dequeue();
+        samples.Enqueue(rate);
+        double peak = Math.Max(1, samples.Max());
+        double[] history = Enumerable.Repeat(0d, 32 - samples.Count).Concat(samples).ToArray();
+        var line = new StreamGeometry();
+        var fill = new StreamGeometry();
+        var points = history.Select((value, index) => new Point(2 + index * 116.0 / 31, 48 - value / peak * 43)).ToArray();
+        using (StreamGeometryContext path = line.Open())
+        {
+            path.BeginFigure(points[0], false, false);
+            path.PolyLineTo(points.Skip(1).ToList(), true, false);
+        }
+        using (StreamGeometryContext path = fill.Open())
+        {
+            path.BeginFigure(new Point(2, 52), true, true);
+            path.PolyLineTo(points, true, false);
+            path.LineTo(new Point(118, 52), true, false);
+        }
+        line.Freeze();
+        fill.Freeze();
+        Window.Find<System.Windows.Shapes.Path>("RateLine").Data = line;
+        Window.Find<System.Windows.Shapes.Path>("RateFill").Data = fill;
+    }
+
+    private bool Includes(Transfer job)
+    {
+        bool matchesState = filter == "All" || (filter == "In progress"
+            ? job.state == "Queued" || job.state == "Downloading" || job.state == "Pausing" : job.state == filter);
+        return matchesState && job.filename.IndexOf(search.Text.Trim(), StringComparison.OrdinalIgnoreCase) >= 0;
+    }
+
+    private void UpdateRows(bool userFilter)
+    {
+        if (snapshot == null) return;
+        bool finished = filter == "Completed";
+        grid.Columns[3].Header = finished ? "Finished" : "Speed";
+        Text("ListTitle", filter == "All" ? "All downloads" : filter);
+        var chosen = grid.SelectedItem as TransferRow;
+        var wanted = new List<TransferRow>();
+        var ids = new HashSet<string>();
+        foreach (Transfer job in snapshot.jobs.Reverse())
+        {
+            TransferRow row;
+            ids.Add(job.id);
+            if (!rows.TryGetValue(job.id, out row)) rows.Add(job.id, row = new TransferRow(job));
+            row.Update(job, finished);
+            if (Includes(job)) wanted.Add(row);
+        }
+        foreach (string key in rows.Keys.Where(key => !ids.Contains(key)).ToArray()) rows.Remove(key);
+        updating = true;
+        try
+        {
+            var keep = new HashSet<TransferRow>(wanted);
+            for (int i = visible.Count - 1; i >= 0; i--)
+                if (!keep.Contains(visible[i])) visible.RemoveAt(i);
+            for (int i = 0; i < wanted.Count; i++)
+            {
+                if (i < visible.Count && visible[i] == wanted[i]) continue;
+                int old = visible.IndexOf(wanted[i]);
+                if (old >= 0) visible.Move(old, i);
+                else visible.Insert(i, wanted[i]);
+            }
+            TransferRow pending = wanted.FirstOrDefault(row => row.Job.id == requestedSelection);
+            if (pending != null)
+            {
+                requestedSelection = null;
+                grid.SelectedItem = pending;
+                grid.ScrollIntoView(pending);
+            }
+            else if (chosen != null && keep.Contains(chosen)) grid.SelectedItem = chosen;
+            else if (wanted.Count > 0 && (userFilter || chosen == null)) grid.SelectedItem = wanted[0];
+        }
+        finally { updating = false; }
+        bool emptyQueue = snapshot.jobs.Length == 0;
+        Window.Find<StackPanel>("EmptyList").Visibility = wanted.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        Text("EmptyTitle", emptyQueue ? "No downloads yet" : "No matching downloads");
+        Text("EmptyHint", emptyQueue ? "Add a link to start a download." : "Try another filter or search.");
+        Text("Footer", wanted.Count + (wanted.Count == 1 ? " download shown" : " downloads shown")
+            + (snapshot.load_warnings == 0 ? "" : "  ·  " + snapshot.load_warnings + " saved records could not be fully restored"));
+        UpdateInspector();
+    }
+
+    private void UpdateInspector()
+    {
+        inspector.Update(Selected, !closing && !busy && !disconnected);
+    }
+
+    private async void AddLink(BrowserLink link)
+    {
+        if (closing || dialog != null || !add.IsEnabled) return;
+        if (link != null)
+        {
+            if (Window.WindowState == WindowState.Minimized) Window.WindowState = WindowState.Normal;
+            Window.Activate();
+        }
+        var sheet = new DownloadSheet(Window, backend, destination, link);
+        dialog = sheet.Window;
+        try
+        {
+            if (dialog.ShowDialog() == true)
+            {
+                destination = sheet.Destination;
+                requestedSelection = sheet.TransferId;
+                Window.Find<RadioButton>("AllNav").IsChecked = true;
+                search.Clear();
+            }
+            if (link != null) await backend.Request<object>(new { action = "dismiss", id = link.id });
+        }
+        catch (Exception error) { Error(error); }
+        finally { dialog = null; }
+        await Poll();
+    }
+
+    private async void ShowSettings()
+    {
+        if (closing || dialog != null || snapshot == null || !settings.IsEnabled) return;
+        openSettings = new SettingsSheet(Window, backend, snapshot);
+        dialog = openSettings.Window;
+        try { dialog.ShowDialog(); }
+        finally { openSettings = null; dialog = null; }
+        await Poll();
+    }
+
+    private void OpenSelected(bool file)
+    {
+        Transfer job = Selected;
+        if (job == null || closing || (file && job.state != "Completed")) return;
+        try { Process.Start(new ProcessStartInfo { FileName = file ? job.final_path : job.folder, UseShellExecute = true }); }
+        catch (Exception error) { Error(error); }
+    }
+
+    private async void RunAction()
+    {
+        Transfer job = Selected;
+        if (job == null || closing || busy || disconnected) return;
+        if (job.state == "Completed") { OpenSelected(true); return; }
+        if (job.state == "Pausing") return;
+        busy = true;
+        UpdateInspector();
+        try
+        {
+            string request = job.state == "Paused" || job.state == "Failed" ? "resume" : "pause";
+            await backend.Request<object>(new { action = request, id = job.id });
+        }
+        catch (Exception error) { Error(error); }
+        finally { busy = false; }
+        await Poll();
+        UpdateInspector();
+    }
+
+    private void Error(Exception error)
+    {
+        MessageBox.Show(Window, error.Message, "StreamDock", MessageBoxButton.OK, MessageBoxImage.Error);
+    }
+
+    private async void Close(object sender, CancelEventArgs args)
+    {
+        if (allowClose) return;
+        args.Cancel = true;
+        if (closing) return;
+        closing = true;
+        timer.Stop();
+        add.IsEnabled = settings.IsEnabled = false;
+        UpdateInspector();
+        Text("Footer", "Saving download progress…");
+        try { if (!disconnected) await backend.Request<object>(new { action = "close" }); }
+        catch (Exception error) { Error(error); }
+        allowClose = true;
+        // The first Closing event must unwind even when the service reply is immediate.
+        Post(Window.Close);
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct FlashInfo { public uint size; public IntPtr window; public uint flags, count, timeout; }
+    [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] private static extern bool FlashWindowEx(ref FlashInfo info);
+
+    private void Flash()
+    {
+        IntPtr handle = new WindowInteropHelper(Window).Handle;
+        IntPtr foreground = GetForegroundWindow();
+        if (handle == foreground || (dialog != null && new WindowInteropHelper(dialog).Handle == foreground)) return;
+        var info = new FlashInfo { size = (uint)Marshal.SizeOf(typeof(FlashInfo)), window = handle, flags = 2, count = 3 };
+        FlashWindowEx(ref info);
+    }
+}
+
+internal sealed class UICommand : ICommand
+{
+    private readonly Action run;
+    public UICommand(Action run) { this.run = run; }
+    public event EventHandler CanExecuteChanged { add { } remove { } }
+    public bool CanExecute(object parameter) { return true; }
+    public void Execute(object parameter) { run(); }
+}

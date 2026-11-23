@@ -4,7 +4,7 @@ StreamDock is a Windows-first HTTP download manager with an original desktop int
 
 ```mermaid
 flowchart LR
-    UI[Windows Forms desktop] <-->|Private JSON over standard input and output| Bridge[Desktop bridge]
+    UI[WPF desktop] <-->|Private JSON over standard input and output| Bridge[Desktop bridge]
     Bridge <-->|Transfer actions and status snapshots| Manager[Python queue manager]
     Manager -->|Job metadata| Store[Atomic JSON job records]
     Manager -->|Start transfer| Engine[HTTP engine]
@@ -51,7 +51,8 @@ stateDiagram-v2
 | 2. Parallel transfer and resume | Bounded concurrency, restart recovery, persistent part files | Workers draw byte ranges from a shared queue, validate ETag and ranges, and retry from saved offsets | Pause, resume, retry, filter, and open completed files | Implemented |
 | 3. Performance tuning | Per-host connections and a shared speed limit | Budget every HTTP connection, pace payload reads, and benchmark worker counts and block sizes | Persistent settings and live host connection counts | Implemented |
 | 4. Windows distribution and handoff | Per-user installer and native messaging host | Accept eligible HTTP(S) links from Chrome and Edge | Browser confirmation form, taskbar completion signal, and Start menu entry | Implemented |
-| 5. Transfer method selection | Store the selected method per job and preserve older partial transfers | Use one full GET by default and parallel ranges when selected | Dark desktop layout with a method selector and transfer details | Implemented |
+| 5. Transfer method selection | Store the selected method per job and preserve older partial transfers | Use one full GET by default and parallel ranges when selected | Method selector and transfer details | Implemented |
+| 6. WPF desktop | Keep the bridge and saved transfer records | Report progress per transfer and segment | XAML dashboard, queue filtering and search, live inspector, and rebuilt dialogs | Implemented |
 
 The queue manager owns state transitions and the desktop reads snapshots on its UI thread. Each download stages files under a job-specific directory in its destination folder. The manager records publication before moving a complete file into place so it can recover if interrupted during that step. Existing names are preserved by choosing a numbered filename where needed.
 

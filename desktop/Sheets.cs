@@ -1,0 +1,203 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Controls;
+using System.Windows.Interop;
+using System.Windows.Media;
+
+internal abstract class Sheet
+{
+    public Window Window { get; private set; }
+    protected StackPanel Fields { get; private set; }
+    private readonly TextBlock errorMessage;
+    private bool saving;
+
+    protected Sheet(Window owner, string title, string submit)
+    {
+        Window = Views.Load<Window>("Sheet");
+        Window.Owner = owner;
+        Window.Title = title;
+        Window.Find<TextBlock>("SheetTitle").Text = title;
+        Fields = Window.Find<StackPanel>("Fields");
+        errorMessage = Window.Find<TextBlock>("ErrorMessage");
+        var primary = Window.Find<Button>("SubmitButton");
+        var cancel = Window.Find<Button>("CancelButton");
+        primary.Content = submit;
+        Window.Closing += delegate(object sender, System.ComponentModel.CancelEventArgs args) { if (saving) args.Cancel = true; };
+        primary.Click += async delegate
+        {
+            if (saving) return;
+            saving = true;
+            primary.IsEnabled = cancel.IsEnabled = false;
+            errorMessage.Visibility = Visibility.Collapsed;
+            bool accepted = false;
+            try { await Save(); accepted = true; }
+            catch (Exception error) { ShowError(error.Message); }
+            finally { saving = false; primary.IsEnabled = cancel.IsEnabled = true; }
+            if (accepted) Window.DialogResult = true;
+        };
+    }
+
+    protected abstract Task Save();
+
+    protected void ShowError(string message)
+    {
+        errorMessage.Text = message;
+        errorMessage.Visibility = Visibility.Visible;
+    }
+
+    protected void Caption(string value, UIElement target = null)
+    {
+        Fields.Children.Add(new Label { Content = value, Target = target, Padding = new Thickness(0),
+            FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 10, 0, 4),
+            Foreground = (Brush)Window.FindResource("Ink") });
+    }
+
+    protected static TextBox Input(string value, string label)
+    {
+        var result = new TextBox { Text = value, MinHeight = 32 };
+        AutomationProperties.SetName(result, label);
+        return result;
+    }
+}
+
+internal sealed class DownloadSheet : Sheet
+{
+    private readonly Backend backend;
+    private readonly BrowserLink link;
+    private readonly TextBox url, folder, fileName;
+    private readonly RadioButton segmented;
+    public string Destination { get { return folder.Text.Trim(); } }
+    public string TransferId { get; private set; }
+
+    public DownloadSheet(Window owner, Backend backend, string destination, BrowserLink handoff)
+        : base(owner, handoff == null ? "New download" : "Download from browser", "Start download")
+    {
+        this.backend = backend;
+        link = handoff;
+        url = Input(handoff == null ? ClipboardUrl() : handoff.url, "Download link");
+        Caption("Download link", url);
+        Fields.Children.Add(url);
+
+        folder = Input(destination, "Save to");
+        Caption("Save to", folder);
+        var pathRow = new DockPanel();
+        var browse = new Button { Content = "Browse…", Margin = new Thickness(7, 0, 0, 0) };
+        DockPanel.SetDock(browse, Dock.Right);
+        pathRow.Children.Add(browse);
+        pathRow.Children.Add(folder);
+        Fields.Children.Add(pathRow);
+        browse.Click += delegate { Browse(); };
+
+        fileName = Input("", "File name (optional)");
+        Caption("File name (optional)", fileName);
+        Fields.Children.Add(fileName);
+
+        Caption("Download method");
+        var methods = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 4, 0, 4) };
+        var normal = new RadioButton { Content = "Normal", GroupName = "Method", IsChecked = true, Margin = new Thickness(0, 0, 21, 0) };
+        segmented = new RadioButton { Content = "Segmented", GroupName = "Method" };
+        methods.Children.Add(normal);
+        methods.Children.Add(segmented);
+        Fields.Children.Add(methods);
+        var explanation = new TextBlock { Text = "Downloads the file over one connection.", TextWrapping = TextWrapping.Wrap,
+            Style = (Style)Window.FindResource("Hint"), Margin = new Thickness(0, 1, 0, 0) };
+        normal.Checked += delegate { explanation.Text = "Downloads the file over one connection."; };
+        segmented.Checked += delegate { explanation.Text = "Requests parts in parallel when the server supports safe byte ranges."; };
+        Fields.Children.Add(explanation);
+        Window.Loaded += delegate { (handoff == null ? url : folder).Focus(); };
+    }
+
+    protected override async Task Save()
+    {
+        TransferId = await backend.Request<string>(new
+        {
+            action = "add", url = url.Text.Trim(), folder = Destination, filename = fileName.Text.Trim(),
+            method = segmented.IsChecked == true ? "segmented" : "normal",
+            request_id = link == null ? null : link.id
+        });
+    }
+
+    private void Browse()
+    {
+        try
+        {
+            dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("Shell.Application"));
+            dynamic target = shell.BrowseForFolder(new WindowInteropHelper(Window).Handle.ToInt32(), "Choose the download folder", 0x41, 0);
+            if (target != null) folder.Text = target.Self.Path;
+        }
+        catch (Exception error) { ShowError(error.Message); }
+    }
+
+    private static string ClipboardUrl()
+    {
+        try
+        {
+            if (!Clipboard.ContainsText()) return "";
+            string value = Clipboard.GetText().Trim();
+            Uri parsed;
+            if (!value.Any(Char.IsWhiteSpace) && Uri.TryCreate(value, UriKind.Absolute, out parsed)
+                && (parsed.Scheme == Uri.UriSchemeHttp || parsed.Scheme == Uri.UriSchemeHttps)) return value;
+        }
+        catch (ExternalException) { }
+        return "";
+    }
+}
+
+internal sealed class SettingsSheet : Sheet
+{
+    private readonly Backend backend;
+    private readonly TextBox[] inputs;
+    private readonly TextBlock liveConnections;
+
+    public SettingsSheet(Window owner, Backend backend, DashboardState snapshot) : base(owner, "Transfer settings", "Save settings")
+    {
+        this.backend = backend;
+        Preferences initial = snapshot.settings;
+        string[] labels = { "Active downloads", "Connections per segmented download", "Connections per host", "Speed limit (KiB/s, 0 for unlimited)" };
+        int[] values = { initial.active, initial.workers, initial.per_host, initial.speed_kib };
+        inputs = new TextBox[labels.Length];
+        for (int i = 0; i < inputs.Length; i++)
+        {
+            var field = Input(values[i].ToString(), labels[i]);
+            var row = new DockPanel { Margin = new Thickness(0, 0, 0, 8) };
+            field.Width = 86;
+            field.Margin = new Thickness(8, 0, 0, 0);
+            DockPanel.SetDock(field, Dock.Right);
+            row.Children.Add(field);
+            row.Children.Add(new Label { Content = labels[i], Target = field, Padding = new Thickness(0, 0, 0, 0),
+                VerticalAlignment = VerticalAlignment.Center, Foreground = (Brush)Window.FindResource("Ink") });
+            Fields.Children.Add(row);
+            inputs[i] = field;
+        }
+        Caption("Open connections by host");
+        liveConnections = new TextBlock { TextWrapping = TextWrapping.Wrap, Style = (Style)Window.FindResource("Hint") };
+        Fields.Children.Add(liveConnections);
+        ShowConnections(snapshot.connections);
+    }
+
+    public void ShowConnections(Dictionary<string, int> hosts)
+    {
+        liveConnections.Text = hosts.Count == 0 ? "No open connections."
+            : String.Join("  ·  ", hosts.OrderBy(host => host.Key).Select(host => host.Key + " (" + host.Value + ")"));
+    }
+
+    protected override async Task Save()
+    {
+        var values = new int[inputs.Length];
+        for (int i = 0; i < inputs.Length; i++)
+        {
+            if (Int32.TryParse(inputs[i].Text, out values[i])) continue;
+            inputs[i].Focus();
+            throw new ArgumentException("Enter a whole number for each setting.");
+        }
+        await backend.Request<object>(new
+        {
+            action = "settings", settings = new Preferences { active = values[0], workers = values[1], per_host = values[2], speed_kib = values[3] }
+        });
+    }
+}

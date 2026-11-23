@@ -1,14 +1,12 @@
 using System;
 using System.IO;
-using System.Windows.Forms;
+using System.Windows;
 
 internal static class Program
 {
     [STAThread]
     public static int Main(string[] args)
     {
-        Application.EnableVisualStyles();
-        Application.SetCompatibleTextRenderingDefault(false);
         try
         {
             string root = AppDomain.CurrentDomain.BaseDirectory;
@@ -18,7 +16,7 @@ internal static class Program
             if (!HasDownloadEngine(root)) root = Path.GetFullPath(Path.Combine(root, ".."));
             if (!HasDownloadEngine(root))
                 throw new InvalidOperationException("Open StreamDock.exe from the StreamDock project folder.");
-            if (python == null) python = Setup.FindPython(null);
+            if (python == null) python = PythonRuntime.Find(null);
             if (data == null) data = Path.Combine(root, ".streamdock-data");
 #else
             if (python == null) python = File.ReadAllText(Path.Combine(root, "python-path.txt")).Trim();
@@ -32,13 +30,14 @@ internal static class Program
                     if (handoff && error.Code == "already_running") return 0;
                     throw;
                 }
-                Application.Run(new MainWindow(backend));
+                var app = new Application();
+                app.Resources.MergedDictionaries.Add(Views.Load<ResourceDictionary>("Theme"));
+                return app.Run(new Workspace(backend).Window);
             }
-            return 0;
         }
         catch (Exception error)
         {
-            MessageBox.Show(error.Message, "StreamDock", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            MessageBox.Show(error.Message, "StreamDock", MessageBoxButton.OK, MessageBoxImage.Error);
             return 1;
         }
     }

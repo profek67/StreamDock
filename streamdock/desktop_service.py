@@ -1,4 +1,4 @@
-"""Private JSON-lines bridge for the Windows Forms frontend."""
+"""Private JSON-lines bridge for the Windows desktop frontend."""
 
 from argparse import ArgumentParser
 from dataclasses import asdict
