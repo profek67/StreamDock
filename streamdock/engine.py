@@ -261,7 +261,8 @@ def _assemble(blocks, output_path, stop):
         os.fsync(output.fileno())
 
 
-def download(url: str, stage: Path, workers: int, stop: Event, report, add_bytes, limits, *, method=NORMAL):
+def download(url: str, stage: Path, workers: int, stop: Event, report, add_bytes, limits, *,
+             method=NORMAL, on_fallback=None):
     """Download inside the staging directory and return the file and suggested name."""
     stage.mkdir(exist_ok=True)
     output = stage / "assembled.part"
@@ -272,8 +273,13 @@ def download(url: str, stage: Path, workers: int, stop: Event, report, add_bytes
                 _segmented(stage, output, layout, workers, stop, report, add_bytes, limits)
             except RangeUnavailable:
                 _check_stop(stop)
+                reason = "The server stopped honoring byte ranges or changed the file."
             else:
                 return output, name
+        else:
+            reason = "The server did not offer usable byte ranges and a strong file identifier."
+        if on_fallback is not None:
+            on_fallback(reason)
 
     remove_stage(stage)
     stage.mkdir(exist_ok=True)

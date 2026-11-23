@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Windows;
+using System.Windows.Media.Imaging;
 
 internal static class Program
 {
@@ -27,12 +28,14 @@ internal static class Program
                 try { backend.Connect().GetAwaiter().GetResult(); }
                 catch (BackendException error)
                 {
-                    if (handoff && error.Code == "already_running") return 0;
+                    if (error.Code == "already_running" && (handoff || TrayIcon.ActivateExisting(data))) return 0;
                     throw;
                 }
                 var app = new Application();
+                using (Stream icon = typeof(Program).Assembly.GetManifestResourceStream("StreamDock.Icon"))
+                    app.Resources.Add("StreamDockIcon", BitmapFrame.Create(icon, BitmapCreateOptions.None, BitmapCacheOption.OnLoad));
                 app.Resources.MergedDictionaries.Add(Views.Load<ResourceDictionary>("Theme"));
-                return app.Run(new Workspace(backend).Window);
+                return app.Run(new Workspace(backend, data).Window);
             }
         }
         catch (Exception error)

@@ -77,13 +77,19 @@ internal sealed class TransferInspector
         TextBlock title = window.Find<TextBlock>("DetailFile");
         title.Text = job.filename;
         title.ToolTip = job.filename;
-        SetText("DetailStatus", job.state + "  ·  " + job.MethodLabel);
+        SetText("DetailStatus", job.DisplayState + "  ·  " + (job.FallsBack ? "Single connection" : job.MethodLabel));
         string amount = Readout.Bytes(job.downloaded) + (job.total.HasValue ? " of " + Readout.Bytes(job.total.Value) : "");
         string percent = job.total.HasValue || job.state == "Completed" ? (int)(job.Progress * 100) + "%" : "";
         SetText("DetailBytes", amount + (percent.Length > 0 ? "  ·  " + percent : ""));
         progress.Value = job.Progress;
         AutomationProperties.SetName(progress, percent.Length > 0 ? "Transfer progress " + percent : "Transfer progress");
         var notes = new System.Collections.Generic.List<string>();
+        if (job.scheduled_at.HasValue)
+            notes.Add("Scheduled for " + Readout.LocalDate(job.scheduled_at.Value).ToString("dd MMM yyyy, HH:mm"));
+        if (job.eta_seconds.HasValue) notes.Add("Time remaining  " + Readout.Remaining(job.eta_seconds.Value));
+        if (job.FallsBack)
+            notes.Add("Segmented requested. " + (String.IsNullOrEmpty(job.fallback_reason)
+                ? "The transfer used one connection." : job.fallback_reason));
         if (job.state == "Completed")
         {
             if (job.elapsed_seconds.HasValue) notes.Add("Time taken  " + Readout.Duration(job.elapsed_seconds));
@@ -93,8 +99,7 @@ internal sealed class TransferInspector
         }
         else
         {
-            if (job.method == "segmented" && job.mode == "Single stream") notes.Add("Using one connection");
-            else if (!String.IsNullOrEmpty(job.mode) && job.mode != "Single stream") notes.Add(job.mode);
+            if (!String.IsNullOrEmpty(job.mode) && job.mode != "Single stream" && !job.scheduled_at.HasValue) notes.Add(job.mode);
             if (job.state == "Paused" && job.mode == "Single stream") notes.Add("Resume restarts the download from the beginning.");
             if (!String.IsNullOrEmpty(job.error)) notes.Add(job.error);
         }

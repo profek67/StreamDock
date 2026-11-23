@@ -13,6 +13,7 @@ from zipfile import ZIP_DEFLATED, ZipFile
 ROOT = Path(__file__).resolve().parents[1]
 SOURCES = ROOT / "installer"
 DESKTOP = ROOT / "desktop"
+ICON = DESKTOP / "Assets" / "StreamDock.ico"
 
 
 def publish_executable(compiled, destination):
@@ -55,7 +56,8 @@ def main():
             encoding="utf-8",
         )
         app = [str(compiler), "/nologo", "/optimize+", "/target:winexe", "/main:Program",
-               "/r:System.Web.Extensions.dll", "/r:Microsoft.CSharp.dll", *wpf_references]
+               "/r:System.Web.Extensions.dll", "/r:Microsoft.CSharp.dll", *wpf_references,
+               f"/win32icon:{ICON}", f"/resource:{ICON},StreamDock.Icon"]
         views = [f"/resource:{view},StreamDock.Views.{view.name}" for view in sorted((DESKTOP / "Views").glob("*.xaml"))]
         desktop_sources = list(map(str, sorted(DESKTOP.glob("*.cs"))))
         python_runtime = str(SOURCES / "PythonRuntime.cs")
@@ -78,7 +80,7 @@ def main():
         compiled = build / output.name
         run([str(compiler), "/nologo", "/optimize+", "/target:winexe", f"/out:{compiled}",
              "/r:System.Web.Extensions.dll", "/r:System.IO.Compression.dll", *wpf_references,
-             "/r:Microsoft.CSharp.dll", f"/resource:{payload},StreamDockPayload",
+             "/r:Microsoft.CSharp.dll", f"/win32icon:{ICON}", f"/resource:{payload},StreamDockPayload",
              str(identity), str(SOURCES / "Setup.cs"), python_runtime], check=True)
         publish_executable(compiled, output)
         portable = build / "StreamDock-Portable.exe"

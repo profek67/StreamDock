@@ -17,8 +17,9 @@ def state(manager):
     jobs = manager.snapshot()
     link = next_link(manager.data_path, {job.id for job in jobs})
     return {
-        "jobs": [{key: value for key, value in asdict(job).items()
-                  if key not in {"url", "name_override", "publish_target", "publish_identity"}}
+        "jobs": [{**{key: value for key, value in asdict(job).items()
+                      if key not in {"url", "name_override", "publish_target", "publish_identity"}},
+                  "eta_seconds": job.eta_seconds}
                  for job in jobs],
         "settings": asdict(manager.settings),
         "connections": manager.connections(),
@@ -33,11 +34,24 @@ def dispatch(manager, request):
         return state(manager)
     if action == "add":
         return manager.add(request["url"], request["folder"], request["filename"],
-                           method=request["method"], request_id=request.get("request_id"))
+                           method=request["method"], request_id=request.get("request_id"),
+                           scheduled_at=request.get("scheduled_at"))
+    if action == "preview_batch":
+        return manager.preview_batch(request["urls"], request["folder"])
+    if action == "add_batch":
+        return manager.add_batch(request["urls"], request["folder"], request["method"], request.get("scheduled_at"))
     if action == "pause":
         manager.pause(request["id"])
     elif action == "resume":
         manager.resume(request["id"])
+    elif action == "pause_all":
+        manager.pause_all()
+    elif action == "resume_all":
+        manager.resume_all()
+    elif action == "prioritize":
+        manager.prioritize(request["id"])
+    elif action == "remove_history":
+        manager.remove_history(request["id"])
     elif action == "settings":
         manager.configure(Settings(**request["settings"]))
     elif action == "dismiss":

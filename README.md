@@ -4,7 +4,7 @@ StreamDock is a Windows desktop download manager for direct HTTP and HTTPS links
 
 ## Install on Windows
 
-Run `dist\StreamDock-Setup-0.8.0.exe`. StreamDock uses Windows Presentation Foundation (WPF) for the desktop interface and Python 3.10 or newer for transfers. The installer installs StreamDock for your Windows account and adds it to Start and Installed apps. It leaves history, saved parts, and downloads available if you uninstall. The installer is unsigned.
+Run `dist\StreamDock-Setup-0.9.0.exe`. StreamDock uses Windows Presentation Foundation (WPF) for the desktop interface and Python 3.10 or newer for transfers. The installer installs StreamDock for your Windows account and adds it to Start and Installed apps. It leaves history, saved parts, and downloads available if you uninstall. The installer is unsigned.
 
 ## Run from source
 
@@ -18,9 +18,13 @@ python -m streamdock --data-dir .streamdock-data
 
 Choose **New download**, paste a link, select a folder, and pick a download method. **Normal** is selected by default and downloads the whole file over one connection. **Segmented** requests multiple byte ranges in parallel and assembles them into one file. Choose **Start download** to queue it. Select a transfer to pause, resume, retry, or open the file or folder. **Ctrl+N** opens the download form.
 
+Use **Batch links** to paste one URL per line. **Preview links** shows valid, duplicate, and invalid entries before **Queue links** adds the eligible downloads. Duplicate detection compares the URL and destination folder. In either download form, **Schedule for later** sets a local start date and time. Closing the window with active or queued work keeps StreamDock running in the Windows tray. Use the tray menu to reopen or exit StreamDock. Downloads that came due while StreamDock was closed can start when you reopen it.
+
+The **Queue** menu can pause or resume all applicable downloads, move a selected queued transfer to the top, and remove completed or failed records. Removing a record keeps completed files. To check a completed file, select **Queue** → **Verify file** and enter the publisher’s SHA-256 checksum.
+
 **Time taken** shows the total time StreamDock spent working on a completed download, excluding the time it sat queued or paused. The **Completed** view shows the local finish time. Select a download for the full date and time. Older entries show when their history record was saved if duration and finish time were unavailable.
 
-The dashboard shows recent download speed and counts for active, queued, and completed downloads. Filter the list in the sidebar or press **Ctrl+F** to search by file name. Select a transfer to see its progress and current stage. Segmented downloads show each part's measured progress, with arrow buttons to browse more than four parts. Normal downloads and single-stream fallbacks show Connect, Download, and Done.
+The dashboard shows recent download speed and counts for active, queued, and completed downloads. Filter the list in the sidebar or press **Ctrl+F** to search by file name. Select a transfer to see its progress, estimated time remaining when enough information is available, and current stage. Segmented downloads show each part's measured progress, with arrow buttons to browse more than four parts. The details panel identifies single-connection fallbacks and gives the reason.
 
 Segmented transfers require byte-range support and a strong ETag. StreamDock reuses saved parts after a pause or app restart when the server still returns the same ETag and size. If the server cannot provide safe ranges, StreamDock switches to one connection. Single-connection transfers restart from the beginning after an interruption. During parallel assembly, the destination drive needs room for both the saved parts and the complete file. The installed app stores history under `%LOCALAPPDATA%\StreamDock`.
 

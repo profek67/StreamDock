@@ -1,7 +1,9 @@
 from dataclasses import asdict, dataclass, replace
+from math import isfinite
 from pathlib import Path
-from threading import Event, RLock, Thread
-from time import monotonic, time
+from threading import Event, RLock, Thread, Timer
+from time import monotonic, time, time_ns
+from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 import os
 
@@ -31,10 +33,21 @@ class Transfer:
     completed_at: float | None = None
     history_saved_at: float | None = None
     parts: tuple[tuple[int, int], ...] = ()
+    scheduled_at: float | None = None
+    priority: int = 0
+    queue_order: int | None = None
+    fallback_reason: str = ""
 
     @property
     def stage(self):
         return Path(self.folder) / f".streamdock-{self.id}"
+
+    @property
+    def eta_seconds(self):
+        if (self.state == "Downloading" and self.mode not in {"Connecting", "Assembling file"}
+                and self.total is not None and self.total > self.downloaded and self.speed > 0):
+            return (self.total - self.downloaded) / self.speed
+        return None
 
 
 class AlreadyRunning(RuntimeError):
@@ -77,6 +90,10 @@ class DownloadManager:
             raise AlreadyRunning("StreamDock is already open for this download history.") from error
         self._jobs: dict[str, Transfer] = {}
         self._active: dict[str, Event] = {}
+        self._last_progress: dict[str, float] = {}
+        self._wake_timer = None
+        self._wake_generation = 0
+        self._last_queue_order = 0
         self._closing = False
         self.load_warnings = 0
         self._settings_path = self.data_path / "preferences" / "settings.json"
@@ -115,6 +132,14 @@ class DownloadManager:
                     raise ValueError("Invalid transfer id.")
                 if job.method not in engine.METHODS:
                     raise ValueError("Invalid download method.")
+                self._validate_schedule(job.scheduled_at)
+                if type(job.priority) is not int or job.priority < 0:
+                    raise ValueError("Invalid queue priority.")
+                if job.queue_order is None:
+                    job.queue_order = path.stat().st_ctime_ns
+                if type(job.queue_order) is not int or job.queue_order < 0:
+                    raise ValueError("Invalid queue order.")
+                self._last_queue_order = max(self._last_queue_order, job.queue_order)
                 if job.state == "Completed" and job.completed_at is None:
                     job.history_saved_at = path.stat().st_mtime
                 self._jobs[job.id] = job
@@ -139,29 +164,105 @@ class DownloadManager:
         self._store(job)
         return job
 
-    def add(self, url, folder, filename="", *, method=engine.NORMAL, request_id=None):
+    @staticmethod
+    def _destination(folder):
+        if not str(folder).strip():
+            raise ValueError("Choose a destination folder.")
+        return Path(folder).expanduser().resolve()
+
+    @staticmethod
+    def _validate_schedule(scheduled_at):
+        if scheduled_at is not None and (type(scheduled_at) not in {int, float}
+                or not 0 <= scheduled_at <= 253402214400 or not isfinite(scheduled_at)):
+            raise ValueError("Choose a valid time to start the download.")
+
+    def add(self, url, folder, filename="", *, method=engine.NORMAL, request_id=None, scheduled_at=None):
         url = validate_url(url)
         if method not in engine.METHODS:
             raise ValueError("Choose a valid download method.")
-        if not str(folder).strip():
-            raise ValueError("Choose a destination folder.")
-        destination = Path(folder).expanduser().resolve()
+        self._validate_schedule(scheduled_at)
+        destination = self._destination(folder)
         destination.mkdir(parents=True, exist_ok=True)
         name = clean_filename(filename) if filename.strip() else ""
-        job_id = UUID(request_id).hex if request_id else uuid4().hex
+        job_id = UUID(request_id).hex if request_id else None
         with self._lock:
             if self._closing:
                 raise RuntimeError("StreamDock is closing.")
-            if job_id in self._jobs:
-                return job_id
-            job = Transfer(job_id, url, str(destination), name or filename_from_url(url), name, method=method)
-            self._store(job)
+            job_id = self._queue_link(url, destination, method, scheduled_at, name=name, job_id=job_id)
             self._schedule()
-            return job.id
+            return job_id
+
+    def _queue_link(self, url, destination, method, scheduled_at, *, name="", job_id=None):
+        if job_id in self._jobs:
+            return job_id
+        job_id = job_id or uuid4().hex
+        self._last_queue_order = max(time_ns(), self._last_queue_order + 1)
+        job = Transfer(job_id, url, str(destination), name or filename_from_url(url), name,
+                       method=method, scheduled_at=scheduled_at, queue_order=self._last_queue_order)
+        self._store(job)
+        return job_id
+
+    @staticmethod
+    def _link_key(url):
+        parsed = urlsplit(url)
+        host = parsed.hostname
+        netloc = f"[{host}]" if ":" in host else host
+        port = parsed.port
+        if port is not None and port != (443 if parsed.scheme == "https" else 80):
+            netloc = f"{netloc}:{port}"
+        return parsed._replace(netloc=netloc, path=parsed.path or "/").geturl()
+
+    def _batch_rows(self, urls, destination):
+        known = {self._link_key(job.url) for job in self._jobs.values()
+                 if os.path.normcase(job.folder) == os.path.normcase(str(destination))}
+        rows = []
+        for line in urls.splitlines():
+            link = line.strip()
+            if not link:
+                continue
+            try:
+                link = validate_url(link)
+                key = self._link_key(link)
+                status = "Duplicate" if key in known else "Ready"
+                known.add(key)
+            except ValueError:
+                status = "Invalid"
+            rows.append({"url": link, "status": status})
+        return rows
+
+    def preview_batch(self, urls, folder):
+        destination = self._destination(folder)
+        with self._lock:
+            return self._batch_rows(urls, destination)
+
+    def add_batch(self, urls, folder, method=engine.NORMAL, scheduled_at=None):
+        if method not in engine.METHODS:
+            raise ValueError("Choose a valid download method.")
+        self._validate_schedule(scheduled_at)
+        destination = self._destination(folder)
+        with self._lock:
+            if self._closing:
+                raise RuntimeError("StreamDock is closing.")
+            rows = self._batch_rows(urls, destination)
+            if any(row["status"] == "Ready" for row in rows):
+                destination.mkdir(parents=True, exist_ok=True)
+            for row in rows:
+                if row["status"] != "Ready":
+                    continue
+                try:
+                    row["id"] = self._queue_link(row["url"], destination, method, scheduled_at)
+                    row["status"] = "Queued"
+                except (OSError, ValueError) as error:
+                    row["status"] = "Could not queue"
+                    row["error"] = str(error)
+            self._schedule()
+            return rows
 
     def snapshot(self):
         with self._lock:
-            return [replace(job) for job in self._jobs.values()]
+            now = monotonic()
+            return [replace(job, speed=job.speed if now - self._last_progress.get(job.id, 0) < 3 else 0)
+                    for job in self._jobs.values()]
 
     @property
     def settings(self):
@@ -192,17 +293,52 @@ class DownloadManager:
         with self._lock:
             job = self._jobs[job_id]
             if not self._closing and job.state in {"Paused", "Failed"}:
-                if self._was_published(job):
-                    self._mark_completed(job, Path(job.publish_target))
-                    self._clean(job)
-                    return
-                self._update(job_id, state="Queued", error="", publish_target="", publish_identity=None,
-                             completed_at=None)
+                self._return_to_queue(job)
                 self._schedule()
+
+    def _return_to_queue(self, job):
+        if self._was_published(job):
+            self._mark_completed(job, Path(job.publish_target))
+            self._clean(job)
+        else:
+            self._update(job.id, state="Queued", error="", publish_target="", publish_identity=None,
+                         completed_at=None)
+
+    def pause_all(self):
+        with self._lock:
+            for job_id in tuple(self._jobs):
+                self.pause(job_id)
+            self._schedule()
+
+    def resume_all(self):
+        with self._lock:
+            if self._closing:
+                return
+            for job in tuple(self._jobs.values()):
+                if job.state == "Paused":
+                    self._return_to_queue(job)
+            self._schedule()
+
+    def prioritize(self, job_id):
+        with self._lock:
+            if self._jobs[job_id].state != "Queued":
+                raise ValueError("Only a queued download can move to the top of the queue.")
+            priority = max(job.priority for job in self._jobs.values()) + 1
+            self._update(job_id, priority=priority)
+
+    def remove_history(self, job_id):
+        with self._lock:
+            job = self._jobs[job_id]
+            if job.state not in {"Completed", "Failed"}:
+                raise ValueError("Only a completed or failed download can be removed from history.")
+            (self.data_path / f"{job_id}.json").unlink(missing_ok=True)
+            del self._jobs[job_id]
+            self._clean(job)
 
     def close(self):
         with self._lock:
             self._closing = True
+            self._cancel_wake()
             for stop in self._active.values():
                 stop.set()
             if not self._active:
@@ -214,15 +350,23 @@ class DownloadManager:
             return not self._active
 
     def _schedule(self):
+        self._cancel_wake()
         if self._closing:
             return
-        for job_id, job in self._jobs.items():
+        now = time()
+        next_due = None
+        for job in sorted(self._jobs.values(), key=lambda item: (-item.priority, item.queue_order)):
+            job_id = job.id
             if len(self._active) >= self._settings.active:
                 break
             if job.state != "Queued" or job_id in self._active:
                 continue
+            if job.scheduled_at is not None and job.scheduled_at > now:
+                next_due = job.scheduled_at if next_due is None else min(next_due, job.scheduled_at)
+                continue
             try:
-                self._update(job_id, state="Downloading", speed=0, mode="Connecting", error="")
+                self._update(job_id, state="Downloading", speed=0, mode="Connecting", error="",
+                             scheduled_at=None, fallback_reason="")
             except OSError:
                 job.state = "Failed"
                 job.error = "Could not save the download history."
@@ -230,6 +374,22 @@ class DownloadManager:
             stop = self._active[job_id] = Event()
             Thread(target=self._run, args=(job_id, stop, self._settings.workers),
                    name=f"download-{job_id[:8]}").start()
+        if next_due is not None and len(self._active) < self._settings.active:
+            self._wake_timer = Timer(min(60, max(0.01, next_due - time())),
+                                     self._wake, args=(self._wake_generation,))
+            self._wake_timer.daemon = True
+            self._wake_timer.start()
+
+    def _cancel_wake(self):
+        self._wake_generation += 1
+        if self._wake_timer is not None:
+            self._wake_timer.cancel()
+            self._wake_timer = None
+
+    def _wake(self, generation):
+        with self._lock:
+            if generation == self._wake_generation:
+                self._schedule()
 
     def _run(self, job_id, stop, workers):
         with self._lock:
@@ -248,6 +408,10 @@ class DownloadManager:
                 current.speed = 0
                 recent_bytes, last_tick = 0, monotonic()
 
+        def fallback(reason):
+            with self._lock:
+                self._jobs[job_id].fallback_reason = reason
+
         def add_bytes(count, part_index=None):
             nonlocal recent_bytes, last_tick
             with self._lock:
@@ -259,6 +423,7 @@ class DownloadManager:
                                      *current.parts[part_index + 1:])
                 recent_bytes += count
                 now = monotonic()
+                self._last_progress[job_id] = now
                 if current.state == "Downloading" and now - last_tick >= 0.3:
                     current.speed = recent_bytes / (now - last_tick)
                     recent_bytes, last_tick = 0, now
@@ -267,7 +432,7 @@ class DownloadManager:
             if job.stage.is_symlink():
                 raise engine.TransferError("The staging directory is a symbolic link.")
             staged, name = engine.download(job.url, job.stage, workers, stop, report, add_bytes,
-                                           self._limits, method=job.method)
+                                           self._limits, method=job.method, on_fallback=fallback)
             with self._lock:
                 if stop.is_set():
                     raise engine.Paused()
@@ -288,6 +453,7 @@ class DownloadManager:
         finally:
             with self._lock:
                 self._active.pop(job_id)
+                self._last_progress.pop(job_id, None)
                 if self._closing and not self._active:
                     self._instance_lock.close()
                 self._schedule()

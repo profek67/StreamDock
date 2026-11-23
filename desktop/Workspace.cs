@@ -44,8 +44,10 @@ internal sealed class TransferRow : DisplayItem
 {
     public Transfer Job { get; private set; }
     public string FileName { get { return Job.filename; } }
-    public string State { get { return Job.state; } }
-    public string Method { get { return Job.MethodLabel + (Job.total.HasValue ? "  ·  " + Readout.Bytes(Job.total.Value) : ""); } }
+    public string State { get { return Job.DisplayState; } }
+    public string Method { get { return (Job.FallsBack ? "Single connection" : Job.MethodLabel)
+        + (Job.total.HasValue ? "  ·  " + Readout.Bytes(Job.total.Value) : ""); } }
+    public string Estimate { get { return Job.eta_seconds.HasValue ? Readout.Remaining(Job.eta_seconds.Value) + " left" : ""; } }
     public double Progress { get { return Job.Progress; } }
     public string ProgressText { get { return Job.total.HasValue || State == "Completed" ? (int)(100 * Progress) + "%" : Readout.Bytes(Job.downloaded); } }
     public string TimeTaken { get { return State == "Completed" ? Readout.Duration(Job.elapsed_seconds) : "—"; } }
@@ -58,15 +60,16 @@ internal sealed class TransferRow : DisplayItem
     public void Update(Transfer next, bool history)
     {
         Transfer previous = Job;
-        string oldMethod = Method, oldProgress = ProgressText, oldDuration = TimeTaken, oldRate = rate;
+        string oldMethod = Method, oldProgress = ProgressText, oldDuration = TimeTaken, oldRate = rate, oldEstimate = Estimate;
         Job = next;
         rate = history && Job.completed_at.HasValue ? Readout.LocalDate(Job.completed_at.Value).ToString("HH:mm:ss")
             : State == "Downloading" && Job.speed > 0 ? Readout.Bytes(Job.speed) + "/s" : "—";
         Changed(previous.filename, FileName, "FileName");
-        Changed(previous.state, State, "State");
+        Changed(previous.DisplayState, State, "State");
         Changed(previous.Progress, Progress, "Progress");
         Changed(oldMethod, Method, "Method");
         Changed(oldProgress, ProgressText, "ProgressText");
+        Changed(oldEstimate, Estimate, "Estimate");
         Changed(oldDuration, TimeTaken, "TimeTaken");
         Changed(oldRate, Rate, "Rate");
     }
@@ -95,6 +98,15 @@ internal static class Readout
         TimeSpan time = TimeSpan.FromSeconds(elapsed.Value);
         return (int)time.TotalMinutes + "m " + time.Seconds.ToString("00") + "s";
     }
+
+    public static string Remaining(double seconds)
+    {
+        if (seconds >= 86400) return Math.Ceiling(seconds / 86400).ToString("0") + " d";
+        TimeSpan interval = TimeSpan.FromSeconds(Math.Ceiling(seconds));
+        if (interval.TotalHours >= 1) return (int)interval.TotalHours + "h " + interval.Minutes + "m";
+        if (interval.TotalMinutes >= 1) return (int)interval.TotalMinutes + "m " + interval.Seconds + "s";
+        return Math.Max(1, interval.Seconds) + " s";
+    }
 }
 
 internal sealed class Workspace
@@ -107,9 +119,11 @@ internal sealed class Workspace
     private readonly Dictionary<string, TransferRow> rows = new Dictionary<string, TransferRow>();
     private readonly Queue<double> samples = new Queue<double>();
     private readonly DispatcherTimer timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(350) };
-    private readonly Button add, settings, action, folder;
+    private readonly Button add, batch, settings, action, folder, queue;
+    private readonly MenuItem pauseAll, resumeAll, moveToTop, removeHistory, verify;
     private readonly TextBox search;
     private readonly TransferInspector inspector;
+    private readonly TrayIcon tray;
     private DashboardState snapshot;
     private HashSet<string> completed;
     private string filter = "All";
@@ -117,20 +131,32 @@ internal sealed class Workspace
     private string destination = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads");
     private Window dialog;
     private SettingsSheet openSettings;
-    private bool polling, updating, closing, allowClose, busy, disconnected;
+    private bool polling, updating, closing, decidingClose, allowClose, busy, disconnected, exitRequested;
 
-    public Workspace(Backend backend)
+    public Workspace(Backend backend, string dataDirectory = null)
     {
         this.backend = backend;
         Window = Views.Load<Window>("Dashboard");
         grid = Window.Find<DataGrid>("TransferGrid");
         grid.ItemsSource = visible;
         add = Window.Find<Button>("AddButton");
+        batch = Window.Find<Button>("BatchButton");
+        queue = Window.Find<Button>("QueueButton");
         settings = Window.Find<Button>("SettingsButton");
         action = Window.Find<Button>("TransferAction");
         folder = Window.Find<Button>("OpenFolder");
         search = Window.Find<TextBox>("SearchInput");
         inspector = new TransferInspector(Window);
+        tray = new TrayIcon(Window, dataDirectory, RestoreWindow, Exit);
+        var menu = new ContextMenu { PlacementTarget = queue, Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom };
+        pauseAll = AddMenuItem(menu, "Pause all", async () => await RunQueueOperation("pause_all"));
+        resumeAll = AddMenuItem(menu, "Resume all", async () => await RunQueueOperation("resume_all"));
+        menu.Items.Add(new Separator());
+        moveToTop = AddMenuItem(menu, "Move selected to top", async () => await RunSelected("prioritize"));
+        removeHistory = AddMenuItem(menu, "Remove from history…", RemoveSelectedHistory);
+        verify = AddMenuItem(menu, "Verify file…", VerifySelected);
+        queue.ContextMenu = menu;
+        queue.Click += delegate { UpdateQueueMenu(); menu.IsOpen = true; };
 
         foreach (string name in new[] { "AllNav", "ActiveNav", "PausedNav", "CompletedNav", "FailedNav" })
         {
@@ -150,12 +176,15 @@ internal sealed class Workspace
             if (eventArgs.Key == Key.Enter) { eventArgs.Handled = true; OpenSelected(true); }
         };
         add.Click += delegate { AddLink(null); };
+        batch.Click += delegate { OpenBatch(); };
         settings.Click += delegate { ShowSettings(); };
         action.Click += delegate { RunAction(); };
         folder.Click += delegate { OpenSelected(false); };
         Window.InputBindings.Add(new KeyBinding(new UICommand(() => AddLink(null)), Key.N, ModifierKeys.Control));
         Window.InputBindings.Add(new KeyBinding(new UICommand(() => search.Focus()), Key.F, ModifierKeys.Control));
         Window.Closing += Close;
+        Window.Closed += delegate { tray.Dispose(); };
+        Application.Current.SessionEnding += delegate { exitRequested = true; };
         Window.Loaded += async delegate { timer.Start(); await Poll(); };
         timer.Tick += async delegate { await Poll(); };
     }
@@ -182,7 +211,7 @@ internal sealed class Workspace
             completed = finished;
             UpdateMetrics();
             UpdateRows(false);
-            add.IsEnabled = settings.IsEnabled = true;
+            add.IsEnabled = batch.IsEnabled = settings.IsEnabled = true;
             if (openSettings != null) openSettings.ShowConnections(next.connections);
             if (dialog == null && next.inbox != null)
             {
@@ -195,7 +224,8 @@ internal sealed class Workspace
             if (closing) return;
             disconnected = true;
             timer.Stop();
-            add.IsEnabled = settings.IsEnabled = false;
+            RestoreWindow();
+            add.IsEnabled = batch.IsEnabled = settings.IsEnabled = false;
             UpdateInspector();
             Text("HeaderSummary", "Download engine disconnected");
             Text("Footer", error.Message + " Reopen StreamDock to reconnect.");
@@ -254,7 +284,11 @@ internal sealed class Workspace
         var chosen = grid.SelectedItem as TransferRow;
         var wanted = new List<TransferRow>();
         var ids = new HashSet<string>();
-        foreach (Transfer job in snapshot.jobs.Reverse())
+        var ordered = snapshot.jobs.Reverse()
+            .OrderBy(job => job.state == "Downloading" || job.state == "Pausing" ? 0 : job.state == "Queued" ? 1 : 2)
+            .ThenByDescending(job => job.state == "Queued" ? job.priority : 0)
+            .ThenBy(job => job.state == "Queued" ? job.queue_order : 0);
+        foreach (Transfer job in ordered)
         {
             TransferRow row;
             ids.Add(job.id);
@@ -299,32 +333,89 @@ internal sealed class Workspace
     private void UpdateInspector()
     {
         inspector.Update(Selected, !closing && !busy && !disconnected);
+        UpdateQueueMenu();
+    }
+
+    private static MenuItem AddMenuItem(ContextMenu menu, string caption, Action click)
+    {
+        var item = new MenuItem { Header = caption };
+        item.Click += delegate { click(); };
+        menu.Items.Add(item);
+        return item;
+    }
+
+    private void UpdateQueueMenu()
+    {
+        bool enabled = snapshot != null && !closing && !busy && !disconnected;
+        Transfer job = Selected;
+        queue.IsEnabled = enabled;
+        pauseAll.IsEnabled = enabled && snapshot.jobs.Any(item => item.state == "Queued" || item.state == "Downloading");
+        resumeAll.IsEnabled = enabled && snapshot.jobs.Any(item => item.state == "Paused")
+            && !snapshot.jobs.Any(item => item.state == "Pausing");
+        moveToTop.IsEnabled = enabled && job != null && job.state == "Queued";
+        removeHistory.IsEnabled = enabled && job != null && (job.state == "Completed" || job.state == "Failed");
+        verify.IsEnabled = enabled && job != null && job.state == "Completed" && !String.IsNullOrEmpty(job.final_path);
     }
 
     private async void AddLink(BrowserLink link)
     {
         if (closing || dialog != null || !add.IsEnabled) return;
         if (link != null)
-        {
-            if (Window.WindowState == WindowState.Minimized) Window.WindowState = WindowState.Normal;
-            Window.Activate();
-        }
+            RestoreWindow();
         var sheet = new DownloadSheet(Window, backend, destination, link);
         dialog = sheet.Window;
         try
         {
             if (dialog.ShowDialog() == true)
             {
-                destination = sheet.Destination;
-                requestedSelection = sheet.TransferId;
-                Window.Find<RadioButton>("AllNav").IsChecked = true;
-                search.Clear();
+                SelectNew(sheet.Destination, sheet.TransferId);
             }
             if (link != null) await backend.Request<object>(new { action = "dismiss", id = link.id });
         }
         catch (Exception error) { Error(error); }
         finally { dialog = null; }
         await Poll();
+    }
+
+    private async void OpenBatch()
+    {
+        if (closing || dialog != null || !batch.IsEnabled) return;
+        var sheet = new BatchSheet(Window, backend, destination);
+        dialog = sheet.Window;
+        try
+        {
+            dialog.ShowDialog();
+            if (sheet.TransferId != null) SelectNew(sheet.Destination, sheet.TransferId);
+        }
+        catch (Exception error) { Error(error); }
+        finally { dialog = null; }
+        await Poll();
+    }
+
+    private void SelectNew(string path, string id)
+    {
+        destination = path;
+        requestedSelection = id;
+        Window.Find<RadioButton>("AllNav").IsChecked = true;
+        search.Clear();
+    }
+
+    private async void RemoveSelectedHistory()
+    {
+        Transfer job = Selected;
+        if (job == null) return;
+        var confirmation = MessageBox.Show(Window, "Remove this transfer record? Completed files are kept.",
+            "Remove from history", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No);
+        if (confirmation == MessageBoxResult.Yes) await RunQueueOperation("remove_history", job.id);
+    }
+
+    private void VerifySelected()
+    {
+        if (closing || dialog != null || !verify.IsEnabled) return;
+        var sheet = new VerificationSheet(Window, Selected);
+        dialog = sheet.Window;
+        try { dialog.ShowDialog(); }
+        finally { dialog = null; }
     }
 
     private async void ShowSettings()
@@ -351,12 +442,23 @@ internal sealed class Workspace
         if (job == null || closing || busy || disconnected) return;
         if (job.state == "Completed") { OpenSelected(true); return; }
         if (job.state == "Pausing") return;
+        await RunQueueOperation(job.state == "Paused" || job.state == "Failed" ? "resume" : "pause", job.id);
+    }
+
+    private async Task RunSelected(string request)
+    {
+        Transfer job = Selected;
+        if (job != null) await RunQueueOperation(request, job.id);
+    }
+
+    private async Task RunQueueOperation(string request, string id = null)
+    {
+        if (closing || busy || disconnected) return;
         busy = true;
         UpdateInspector();
         try
         {
-            string request = job.state == "Paused" || job.state == "Failed" ? "resume" : "pause";
-            await backend.Request<object>(new { action = request, id = job.id });
+            await backend.Request<object>(new { action = request, id });
         }
         catch (Exception error) { Error(error); }
         finally { busy = false; }
@@ -373,10 +475,31 @@ internal sealed class Workspace
     {
         if (allowClose) return;
         args.Cancel = true;
-        if (closing) return;
+        if (closing || decidingClose) return;
+        if (!exitRequested && !disconnected)
+        {
+            decidingClose = true;
+            try
+            {
+                DashboardState latest = await backend.Request<DashboardState>(new { action = "snapshot" });
+                if (!exitRequested && latest.jobs.Any(job => job.state == "Queued" || job.state == "Downloading" || job.state == "Pausing")
+                    && tray.Show())
+                {
+                    Post(Window.Hide);
+                    return;
+                }
+            }
+            catch (BackendException error)
+            {
+                if (error.Code == "disconnected") disconnected = true;
+            }
+            catch (IOException) { disconnected = true; }
+            finally { decidingClose = false; }
+        }
         closing = true;
         timer.Stop();
-        add.IsEnabled = settings.IsEnabled = false;
+        tray.Hide();
+        add.IsEnabled = batch.IsEnabled = settings.IsEnabled = false;
         UpdateInspector();
         Text("Footer", "Saving download progress…");
         try { if (!disconnected) await backend.Request<object>(new { action = "close" }); }
@@ -384,6 +507,21 @@ internal sealed class Workspace
         allowClose = true;
         // The first Closing event must unwind even when the service reply is immediate.
         Post(Window.Close);
+    }
+
+    private void RestoreWindow()
+    {
+        if (closing) return;
+        tray.Hide();
+        if (!Window.IsVisible) Window.Show();
+        if (Window.WindowState == WindowState.Minimized) Window.WindowState = WindowState.Normal;
+        Window.Activate();
+    }
+
+    private void Exit()
+    {
+        exitRequested = true;
+        Window.Close();
     }
 
     [StructLayout(LayoutKind.Sequential)]

@@ -37,12 +37,14 @@ internal abstract class Sheet
             bool accepted = false;
             try { await Save(); accepted = true; }
             catch (Exception error) { ShowError(error.Message); }
-            finally { saving = false; primary.IsEnabled = cancel.IsEnabled = true; }
-            if (accepted) Window.DialogResult = true;
+            finally { saving = false; primary.IsEnabled = CanSubmit; cancel.IsEnabled = true; }
+            if (accepted && CloseAfterSave) Window.DialogResult = true;
         };
     }
 
     protected abstract Task Save();
+    protected virtual bool CloseAfterSave { get { return true; } }
+    protected virtual bool CanSubmit { get { return true; } }
 
     protected void ShowError(string message)
     {
@@ -63,6 +65,46 @@ internal abstract class Sheet
         AutomationProperties.SetName(result, label);
         return result;
     }
+
+    protected TextBox FolderField(string destination)
+    {
+        var folder = Input(destination, "Save to");
+        Caption("Save to", folder);
+        var row = new DockPanel();
+        var browse = new Button { Content = "Browse…", Margin = new Thickness(7, 0, 0, 0) };
+        DockPanel.SetDock(browse, Dock.Right);
+        row.Children.Add(browse);
+        row.Children.Add(folder);
+        Fields.Children.Add(row);
+        browse.Click += delegate
+        {
+            try
+            {
+                dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("Shell.Application"));
+                dynamic target = shell.BrowseForFolder(new WindowInteropHelper(Window).Handle.ToInt32(), "Choose the download folder", 0x41, 0);
+                if (target != null) folder.Text = target.Self.Path;
+            }
+            catch (Exception error) { ShowError(error.Message); }
+        };
+        return folder;
+    }
+
+    protected RadioButton MethodField()
+    {
+        Caption("Download method");
+        var methods = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 4, 0, 4) };
+        var normal = new RadioButton { Content = "Normal", GroupName = "Method", IsChecked = true, Margin = new Thickness(0, 0, 21, 0) };
+        var segmented = new RadioButton { Content = "Segmented", GroupName = "Method" };
+        methods.Children.Add(normal);
+        methods.Children.Add(segmented);
+        Fields.Children.Add(methods);
+        var explanation = new TextBlock { Text = "Downloads the file over one connection.", TextWrapping = TextWrapping.Wrap,
+            Style = (Style)Window.FindResource("Hint"), Margin = new Thickness(0, 1, 0, 0) };
+        normal.Checked += delegate { explanation.Text = "Downloads the file over one connection."; };
+        segmented.Checked += delegate { explanation.Text = "Requests parts in parallel when the server supports safe byte ranges."; };
+        Fields.Children.Add(explanation);
+        return segmented;
+    }
 }
 
 internal sealed class DownloadSheet : Sheet
@@ -71,6 +113,7 @@ internal sealed class DownloadSheet : Sheet
     private readonly BrowserLink link;
     private readonly TextBox url, folder, fileName;
     private readonly RadioButton segmented;
+    private readonly ScheduleField schedule;
     public string Destination { get { return folder.Text.Trim(); } }
     public string TransferId { get; private set; }
 
@@ -83,32 +126,14 @@ internal sealed class DownloadSheet : Sheet
         Caption("Download link", url);
         Fields.Children.Add(url);
 
-        folder = Input(destination, "Save to");
-        Caption("Save to", folder);
-        var pathRow = new DockPanel();
-        var browse = new Button { Content = "Browse…", Margin = new Thickness(7, 0, 0, 0) };
-        DockPanel.SetDock(browse, Dock.Right);
-        pathRow.Children.Add(browse);
-        pathRow.Children.Add(folder);
-        Fields.Children.Add(pathRow);
-        browse.Click += delegate { Browse(); };
+        folder = FolderField(destination);
 
         fileName = Input("", "File name (optional)");
         Caption("File name (optional)", fileName);
         Fields.Children.Add(fileName);
 
-        Caption("Download method");
-        var methods = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 4, 0, 4) };
-        var normal = new RadioButton { Content = "Normal", GroupName = "Method", IsChecked = true, Margin = new Thickness(0, 0, 21, 0) };
-        segmented = new RadioButton { Content = "Segmented", GroupName = "Method" };
-        methods.Children.Add(normal);
-        methods.Children.Add(segmented);
-        Fields.Children.Add(methods);
-        var explanation = new TextBlock { Text = "Downloads the file over one connection.", TextWrapping = TextWrapping.Wrap,
-            Style = (Style)Window.FindResource("Hint"), Margin = new Thickness(0, 1, 0, 0) };
-        normal.Checked += delegate { explanation.Text = "Downloads the file over one connection."; };
-        segmented.Checked += delegate { explanation.Text = "Requests parts in parallel when the server supports safe byte ranges."; };
-        Fields.Children.Add(explanation);
+        segmented = MethodField();
+        schedule = new ScheduleField(Fields);
         Window.Loaded += delegate { (handoff == null ? url : folder).Focus(); };
     }
 
@@ -118,19 +143,8 @@ internal sealed class DownloadSheet : Sheet
         {
             action = "add", url = url.Text.Trim(), folder = Destination, filename = fileName.Text.Trim(),
             method = segmented.IsChecked == true ? "segmented" : "normal",
-            request_id = link == null ? null : link.id
+            request_id = link == null ? null : link.id, scheduled_at = schedule.Timestamp()
         });
-    }
-
-    private void Browse()
-    {
-        try
-        {
-            dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("Shell.Application"));
-            dynamic target = shell.BrowseForFolder(new WindowInteropHelper(Window).Handle.ToInt32(), "Choose the download folder", 0x41, 0);
-            if (target != null) folder.Text = target.Self.Path;
-        }
-        catch (Exception error) { ShowError(error.Message); }
     }
 
     private static string ClipboardUrl()

@@ -24,6 +24,11 @@ internal sealed class Transfer
     public double? completed_at { get; set; }
     public double? history_saved_at { get; set; }
     public long[][] parts { get; set; }
+    public double? eta_seconds { get; set; }
+    public double? scheduled_at { get; set; }
+    public int priority { get; set; }
+    public long queue_order { get; set; }
+    public string fallback_reason { get; set; }
 
     public double Progress
     {
@@ -31,6 +36,17 @@ internal sealed class Transfer
     }
 
     public string MethodLabel { get { return method == "segmented" ? "Segmented" : "Normal"; } }
+    public string DisplayState { get { return state == "Queued" && scheduled_at.HasValue ? "Scheduled" : state; } }
+    public bool FallsBack { get { return method == "segmented" && mode == "Single stream"; } }
+}
+
+internal sealed class BatchItem
+{
+    public string url { get; set; }
+    public string status { get; set; }
+    public string id { get; set; }
+    public string error { get; set; }
+    public string Description { get { return status + "   " + url + (String.IsNullOrEmpty(error) ? "" : "   " + error); } }
 }
 
 internal sealed class Preferences
