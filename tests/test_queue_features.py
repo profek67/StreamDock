@@ -4,6 +4,7 @@ from pathlib import Path
 from time import time
 
 from streamdock.desktop_service import dispatch, state
+from streamdock.limits import Settings
 from streamdock.manager import DownloadManager, Transfer
 from test_transfers import PAYLOAD, serve, wait_until
 
@@ -12,7 +13,7 @@ class QueueFeatureTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
-        base = Path(temporary.name)
+        base = Path(temporary.name).resolve()
         self.history = base / "history"
         self.folder = base / "files"
         self.manager = DownloadManager(self.history)
@@ -67,6 +68,36 @@ class QueueFeatureTests(unittest.TestCase):
         after = {job.id: job.queue_order for job in self.manager.snapshot()}
         self.assertEqual(before, after)
         self.assertLess(after[first], after[second])
+
+    def test_automatic_folders_use_filename_and_preserve_a_manual_destination(self):
+        libraries = {group: str(self.history.parent / group) for group in ("archives", "videos", "documents", "installers")}
+        self.manager.configure(Settings(category_folders=libraries))
+        choices = (("collection.TAR.GZ", "archives"), ("clip.mp4", "videos"), ("report.pdf", "documents"), ("setup.exe", "installers"))
+        scheduled = {"scheduled_at": self.tomorrow, "automatic_folders": True}
+        for name, _ in choices:
+            self.manager.add("https://example.com/file", self.folder, name, **scheduled)
+        self.manager.add("https://example.com/regular.zip", self.folder, scheduled_at=self.tomorrow, automatic_folders=False)
+        self.manager.add("https://example.com/unknown", self.folder, **scheduled)
+        self.assertEqual([job.folder for job in self.manager.snapshot()],
+                         [libraries[group] for _, group in choices] + [str(self.folder), str(self.folder)])
+        self.close()
+        self.manager = DownloadManager(self.history)
+        self.assertEqual(self.manager.settings.category_folders, libraries)
+
+    def test_batch_preview_checks_duplicates_in_the_destination_each_rule_selects(self):
+        archive_folder = self.history.parent / "Archives"
+        self.manager.configure(Settings(category_folders={"archives": str(archive_folder)}))
+        existing = "https://example.com/collection.zip"
+        self.manager.add(existing, archive_folder, scheduled_at=self.tomorrow)
+        request = {"urls": existing + "\nhttps://example.com/other.zip\nhttps://example.com/file",
+                   "folder": str(self.folder), "automatic_folders": True}
+        preview = dispatch(self.manager, {"action": "preview_batch", **request})
+        self.assertEqual([(row["status"], row["folder"]) for row in preview],
+                         [("Duplicate", str(archive_folder)), ("Ready", str(archive_folder)), ("Ready", str(self.folder))])
+        result = dispatch(self.manager, {"action": "add_batch", "method": "auto", "scheduled_at": self.tomorrow, **request})
+        self.assertEqual([row["status"] for row in result], ["Duplicate", "Queued", "Queued"])
+        self.assertEqual([job.folder for job in self.manager.snapshot()],
+                         [str(archive_folder), str(archive_folder), str(self.folder)])
 
     def test_scheduled_transfer_waits_then_starts_after_reopening(self):
         with serve("plain") as (server, url):

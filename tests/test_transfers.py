@@ -27,6 +27,7 @@ class DownloadServer(ThreadingHTTPServer):
         self.mode = mode
         self.etag = '"v1"'
         self.payload = PAYLOAD
+        self.mime = None
         self.requests = []
         self.lock = Lock()
         self.release = Event()
@@ -67,10 +68,16 @@ class Handler(BaseHTTPRequestHandler):
             data = data[start:end + 1]
         else:
             self.send_response(200)
+            if server.mode == "slow_resumable":
+                self.send_header("ETag", server.etag)
         self.send_header("Content-Disposition", 'attachment; filename="server.bin"')
+        if server.mime:
+            self.send_header("Content-Type", server.mime)
         chunked = server.mode == "chunked"
         if chunked:
             self.send_header("Transfer-Encoding", "chunked")
+        elif limits and not probe and server.mode == "bad_range_length":
+            self.send_header("Content-Length", "invalid")
         else:
             self.send_header("Content-Length", str(len(data)))
         self.end_headers()
@@ -96,7 +103,7 @@ class Handler(BaseHTTPRequestHandler):
             if drop:
                 self.wfile.write(data[:32768])
                 return
-            if (limits and not probe and server.mode == "slow") or (not limits and server.mode == "slow_plain"):
+            if (limits and not probe and server.mode == "slow") or (not limits and server.mode in {"slow_plain", "slow_resumable"}):
                 self.wfile.write(data[:32768])
                 server.started.set()
                 server.release.wait(5)
@@ -294,6 +301,115 @@ class TransferTests(unittest.TestCase):
             self.manager.resume(job_id)
             self.assertFile(job_id)
             self.assertEqual(server.requests, [(None, None), (None, None)])
+
+    def test_normal_resumes_from_verified_bytes_after_reopening(self):
+        with serve("slow_resumable") as (server, url):
+            job_id = self.manager.add(url, self.folder)
+            self.assertTrue(server.started.wait(5))
+            wait_until(lambda: get_job(self.manager, job_id).downloaded > 0)
+            self.manager.pause(job_id)
+            server.release.set()
+            wait_until(lambda: self.manager.idle)
+            saved = get_job(self.manager, job_id).downloaded
+            self.assertGreater(saved, 0)
+            self.assertLess(saved, len(PAYLOAD))
+            self.manager.close()
+            self.manager = DownloadManager(self.history)
+            server.mode = "normal"
+            self.manager.resume(job_id)
+            job = self.assertFile(job_id)
+            self.assertEqual(job.mode, "Single stream")
+            self.assertEqual(job.parts, ())
+            self.assertEqual(server.requests, [(None, None), ((saved, len(PAYLOAD) - 1), '"v1"')])
+
+    def test_normal_resume_rejects_a_changed_representation(self):
+        with serve("slow_resumable") as (server, url):
+            job_id = self.manager.add(url, self.folder)
+            self.assertTrue(server.started.wait(5))
+            wait_until(lambda: get_job(self.manager, job_id).downloaded > 0)
+            self.manager.pause(job_id)
+            server.release.set()
+            wait_until(lambda: self.manager.idle)
+            saved = get_job(self.manager, job_id).downloaded
+            server.mode, server.etag, server.payload = "normal", '"v2"', OTHER_PAYLOAD
+            self.manager.resume(job_id)
+            self.assertFile(job_id, OTHER_PAYLOAD)
+            self.assertEqual(server.requests, [(None, None), ((saved, len(PAYLOAD) - 1), '"v1"'), (None, None)])
+
+    def test_normal_resume_restarts_when_partial_response_has_an_invalid_length(self):
+        with serve("slow_resumable") as (server, url):
+            job_id = self.manager.add(url, self.folder)
+            self.assertTrue(server.started.wait(5))
+            wait_until(lambda: get_job(self.manager, job_id).downloaded > 0)
+            self.manager.pause(job_id)
+            server.release.set()
+            wait_until(lambda: self.manager.idle)
+            offset = get_job(self.manager, job_id).downloaded
+            server.mode = "bad_range_length"
+            self.manager.resume(job_id)
+            self.assertFile(job_id)
+            self.assertEqual(server.requests, [(None, None), ((offset, len(PAYLOAD) - 1), '"v1"'), (None, None)])
+
+    def test_normal_metadata_does_not_follow_a_preexisting_temp_link(self):
+        outside = self.history.parent / "unrelated.txt"
+        outside.write_bytes(b"original")
+        target = self.history.parent / "stream.json"
+        try:
+            os.link(outside, target.with_suffix(".tmp"))
+        except (OSError, NotImplementedError) as error:
+            self.skipTest(f"Hard links are unavailable: {error}")
+        atomic_json(target, {"type": "download"})
+        self.assertEqual(outside.read_bytes(), b"original")
+        self.assertEqual(read_json(target), {"type": "download"})
+
+    def test_browser_handoff_rejects_a_login_page_before_publication(self):
+        with serve("normal") as (server, url):
+            server.mime = "text/html"
+            expected = (len(PAYLOAD), "application/zip", time() + 10)
+            job = self.manager.add(url, self.folder, "supposed.zip", browser_expectation=expected)
+            result = finished(self.manager, job)
+            self.assertEqual(result.state, "Failed")
+            self.assertIn("browser", result.error.lower())
+            self.assertFalse((self.folder / "supposed.zip").exists())
+
+    def test_browser_handoff_records_verified_response_metadata(self):
+        with serve("normal") as (server, url):
+            server.mime = "application/zip; example=1"
+            expected = (len(PAYLOAD), "application/zip", time() + 10)
+            job = self.manager.add(url, self.folder, "verified.zip", browser_expectation=expected)
+            result = self.assertFile(job)
+            self.assertEqual(result.response_mime, "application/zip")
+            persisted = read_json(self.history / f"{job}.json")
+            self.assertEqual(persisted["total"], len(PAYLOAD))
+            self.assertEqual(persisted["response_mime"], "application/zip")
+
+    def test_expired_browser_handoff_does_not_start_when_a_slot_opens(self):
+        self.manager.configure(Settings(active=1))
+        with serve("slow_plain") as (server, url):
+            active = self.manager.add(url, self.folder, "first.bin")
+            self.assertTrue(server.started.wait(5))
+            deadline = time() + 0.3
+            queued = self.manager.add(url, self.folder, "late.bin",
+                                      browser_expectation=(len(PAYLOAD), "application/zip", deadline))
+            wait_until(lambda: time() >= deadline)
+            self.manager.pause(active)
+            server.release.set()
+            result = finished(self.manager, queued)
+            self.assertEqual(result.state, "Failed")
+            self.assertIn("timed out", result.error)
+            self.assertEqual(server.requests, [(None, None)])
+
+    def test_auto_selects_normal_for_small_files_and_segments_large_eligible_files(self):
+        with serve("normal") as (server, url):
+            small = self.manager.add(url, self.folder, "small.bin", method="auto")
+            self.assertEqual(self.assertFile(small).mode, "Single stream")
+            self.assertEqual(server.requests, [((0, 0), None), (None, None)])
+            server.requests.clear()
+            server.payload = PAYLOAD + OTHER_PAYLOAD
+            large = self.manager.add(url, self.folder, "large.bin", method="auto")
+            self.assertEqual(self.assertFile(large, server.payload).mode, "Assembling file")
+            self.assertGreater(server.max_simultaneous, 0)
+            self.assertTrue(all(byte_range is not None for byte_range, _etag in server.requests))
 
     def test_existing_files_are_kept_and_errors_can_be_retried(self):
         with serve("failure") as (server, url):

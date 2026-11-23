@@ -77,7 +77,7 @@ internal sealed class TransferInspector
         TextBlock title = window.Find<TextBlock>("DetailFile");
         title.Text = job.filename;
         title.ToolTip = job.filename;
-        SetText("DetailStatus", job.DisplayState + "  ·  " + (job.FallsBack ? "Single connection" : job.MethodLabel));
+        SetText("DetailStatus", job.DisplayState + "  ·  " + job.MethodLabel);
         string amount = Readout.Bytes(job.downloaded) + (job.total.HasValue ? " of " + Readout.Bytes(job.total.Value) : "");
         string percent = job.total.HasValue || job.state == "Completed" ? (int)(job.Progress * 100) + "%" : "";
         SetText("DetailBytes", amount + (percent.Length > 0 ? "  ·  " + percent : ""));
@@ -87,9 +87,13 @@ internal sealed class TransferInspector
         if (job.scheduled_at.HasValue)
             notes.Add("Scheduled for " + Readout.LocalDate(job.scheduled_at.Value).ToString("dd MMM yyyy, HH:mm"));
         if (job.eta_seconds.HasValue) notes.Add("Time remaining  " + Readout.Remaining(job.eta_seconds.Value));
+        else if (job.state == "Downloading" && job.mode == "Single stream")
+            notes.Add("Time remaining  " + Readout.TimeLeft(job, Readout.UnixNow));
         if (job.FallsBack)
             notes.Add("Segmented requested. " + (String.IsNullOrEmpty(job.fallback_reason)
                 ? "The transfer used one connection." : job.fallback_reason));
+        else if (job.method == "auto" && job.mode == "Single stream" && !String.IsNullOrEmpty(job.fallback_reason))
+            notes.Add(job.fallback_reason);
         if (job.state == "Completed")
         {
             if (job.elapsed_seconds.HasValue) notes.Add("Time taken  " + Readout.Duration(job.elapsed_seconds));
@@ -100,7 +104,8 @@ internal sealed class TransferInspector
         else
         {
             if (!String.IsNullOrEmpty(job.mode) && job.mode != "Single stream" && !job.scheduled_at.HasValue) notes.Add(job.mode);
-            if (job.state == "Paused" && job.mode == "Single stream") notes.Add("Resume restarts the download from the beginning.");
+            if (job.state == "Paused" && job.mode == "Single stream")
+                notes.Add("Resume can reuse saved bytes when the server confirms the file is unchanged.");
             if (!String.IsNullOrEmpty(job.error)) notes.Add(job.error);
         }
         SetText("DetailNote", String.Join(Environment.NewLine, notes));

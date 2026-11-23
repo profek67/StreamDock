@@ -45,12 +45,11 @@ internal sealed class TransferRow : DisplayItem
     public Transfer Job { get; private set; }
     public string FileName { get { return Job.filename; } }
     public string State { get { return Job.DisplayState; } }
-    public string Method { get { return (Job.FallsBack ? "Single connection" : Job.MethodLabel)
+    public string Method { get { return Job.MethodLabel
         + (Job.total.HasValue ? "  ·  " + Readout.Bytes(Job.total.Value) : ""); } }
-    public string Estimate { get { return Job.eta_seconds.HasValue ? Readout.Remaining(Job.eta_seconds.Value) + " left" : ""; } }
     public double Progress { get { return Job.Progress; } }
     public string ProgressText { get { return Job.total.HasValue || State == "Completed" ? (int)(100 * Progress) + "%" : Readout.Bytes(Job.downloaded); } }
-    public string TimeTaken { get { return State == "Completed" ? Readout.Duration(Job.elapsed_seconds) : "—"; } }
+    public string TimeText { get; private set; }
     public string Rate { get { return rate; } }
 
     private string rate;
@@ -60,8 +59,9 @@ internal sealed class TransferRow : DisplayItem
     public void Update(Transfer next, bool history)
     {
         Transfer previous = Job;
-        string oldMethod = Method, oldProgress = ProgressText, oldDuration = TimeTaken, oldRate = rate, oldEstimate = Estimate;
+        string oldMethod = Method, oldProgress = ProgressText, oldTime = TimeText, oldRate = rate;
         Job = next;
+        TimeText = State == "Completed" ? Readout.Duration(Job.elapsed_seconds) : Readout.TimeLeft(Job, Readout.UnixNow);
         rate = history && Job.completed_at.HasValue ? Readout.LocalDate(Job.completed_at.Value).ToString("HH:mm:ss")
             : State == "Downloading" && Job.speed > 0 ? Readout.Bytes(Job.speed) + "/s" : "—";
         Changed(previous.filename, FileName, "FileName");
@@ -69,14 +69,17 @@ internal sealed class TransferRow : DisplayItem
         Changed(previous.Progress, Progress, "Progress");
         Changed(oldMethod, Method, "Method");
         Changed(oldProgress, ProgressText, "ProgressText");
-        Changed(oldEstimate, Estimate, "Estimate");
-        Changed(oldDuration, TimeTaken, "TimeTaken");
+        Changed(oldTime, TimeText, "TimeText");
         Changed(oldRate, Rate, "Rate");
     }
 }
 
 internal static class Readout
 {
+    private static readonly DateTime Epoch = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+
+    public static double UnixNow { get { return (DateTime.UtcNow - Epoch).TotalSeconds; } }
+
     public static string Bytes(double amount)
     {
         string[] units = { "B", "KiB", "MiB", "GiB", "TiB", "PiB" };
@@ -87,7 +90,7 @@ internal static class Readout
 
     public static DateTime LocalDate(double stamp)
     {
-        return new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc).AddSeconds(stamp).ToLocalTime();
+        return Epoch.AddSeconds(stamp).ToLocalTime();
     }
 
     public static string Duration(double? elapsed)
@@ -106,6 +109,28 @@ internal static class Readout
         if (interval.TotalHours >= 1) return (int)interval.TotalHours + "h " + interval.Minutes + "m";
         if (interval.TotalMinutes >= 1) return (int)interval.TotalMinutes + "m " + interval.Seconds + "s";
         return Math.Max(1, interval.Seconds) + " s";
+    }
+
+    public static string TimeLeft(Transfer job, double now)
+    {
+        switch (job.state)
+        {
+            case "Queued":
+                return job.scheduled_at.HasValue && job.scheduled_at.Value > now
+                    ? "Starts in " + Remaining(job.scheduled_at.Value - now)
+                    : "Waiting to start";
+            case "Pausing":
+                return "Pausing…";
+            case "Paused":
+                return "Paused";
+            case "Downloading":
+                if (String.IsNullOrEmpty(job.mode) || job.mode == "Connecting") return "Connecting…";
+                if (job.mode == "Assembling file" || (job.total.HasValue && job.downloaded >= job.total.Value)) return "Finishing…";
+                if (job.eta_seconds.HasValue) return Remaining(job.eta_seconds.Value) + " left";
+                return job.total.HasValue ? "Estimating…" : "Size unknown";
+            default:
+                return "—";
+        }
     }
 }
 
@@ -280,6 +305,7 @@ internal sealed class Workspace
         if (snapshot == null) return;
         bool finished = filter == "Completed";
         grid.Columns[3].Header = finished ? "Finished" : "Speed";
+        grid.Columns[4].Header = finished ? "Time taken" : "Time";
         Text("ListTitle", filter == "All" ? "All downloads" : filter);
         var chosen = grid.SelectedItem as TransferRow;
         var wanted = new List<TransferRow>();
@@ -362,7 +388,7 @@ internal sealed class Workspace
         if (closing || dialog != null || !add.IsEnabled) return;
         if (link != null)
             RestoreWindow();
-        var sheet = new DownloadSheet(Window, backend, destination, link);
+        var sheet = new DownloadSheet(Window, backend, destination, link, snapshot.settings.HasAutomaticFolders);
         dialog = sheet.Window;
         try
         {
@@ -380,7 +406,7 @@ internal sealed class Workspace
     private async void OpenBatch()
     {
         if (closing || dialog != null || !batch.IsEnabled) return;
-        var sheet = new BatchSheet(Window, backend, destination);
+        var sheet = new BatchSheet(Window, backend, destination, snapshot.settings.HasAutomaticFolders);
         dialog = sheet.Window;
         try
         {

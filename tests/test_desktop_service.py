@@ -3,9 +3,12 @@ from pathlib import Path
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+from time import time
 import unittest
 
 from streamdock.files import atomic_json
+from streamdock.desktop_service import dispatch
+from streamdock.manager import DownloadManager
 
 
 class DesktopServiceTests(unittest.TestCase):
@@ -32,7 +35,7 @@ class DesktopServiceTests(unittest.TestCase):
             messages = self.exchange(args, requests)
             self.assertTrue(messages[0]["ok"])
             before, after = messages[2]["value"], messages[4]["value"]
-            self.assertEqual(before["settings"], settings)
+            self.assertEqual(before["settings"], {**settings, "category_folders": {}})
             self.assertEqual(before["inbox"], {"id": request_id, "url": link})
             self.assertIsNone(after["inbox"])
             self.assertEqual(after["jobs"], [])
@@ -40,7 +43,44 @@ class DesktopServiceTests(unittest.TestCase):
             self.assertIn("HTTP", messages[5]["error"])
             self.assertTrue(messages[6]["ok"])
             reopened = self.exchange(args, [{"action": "snapshot"}, {"action": "close"}])
-            self.assertEqual(reopened[1]["value"]["settings"], settings)
+            self.assertEqual(reopened[1]["value"]["settings"], {**settings, "category_folders": {}})
+
+    def test_expired_browser_offer_cannot_queue_a_download(self):
+        with TemporaryDirectory() as folder:
+            manager = DownloadManager(Path(folder) / "history")
+            try:
+                request_id = "d16d668f9860464b94ccc1209e86cfe6"
+                ticket = manager.data_path / "inbox" / f"{request_id}.json"
+                ticket.parent.mkdir()
+                url = "https://example.com/archive.zip"
+                atomic_json(ticket, {"url": url, "expires_at": time() - 1})
+                self.assertIsNone(dispatch(manager, {"action": "snapshot"})["inbox"])
+                self.assertFalse(ticket.exists())
+                with self.assertRaisesRegex(ValueError, "expired"):
+                    dispatch(manager, {"action": "add", "request_id": request_id, "url": url,
+                                       "folder": folder, "filename": "", "method": "normal", "scheduled_at": time() + 1000})
+                self.assertEqual(manager.snapshot(), [])
+            finally:
+                manager.close()
+
+    def test_interrupted_browser_claim_is_recovered_once(self):
+        with TemporaryDirectory() as folder:
+            manager = DownloadManager(Path(folder) / "history")
+            try:
+                request_id = "d16d668f9860464b94ccc1209e86cfe6"
+                claim = manager.data_path / "inbox" / f"{request_id}.accepting"
+                claim.parent.mkdir()
+                url = "https://example.com/archive.zip"
+                atomic_json(claim, {"url": url})
+                self.assertEqual(dispatch(manager, {"action": "snapshot"})["inbox"], {"id": request_id, "url": url})
+                request = {"action": "add", "request_id": request_id, "url": url, "folder": folder,
+                           "filename": "", "method": "normal", "scheduled_at": time() + 1000}
+                self.assertEqual(dispatch(manager, request), request_id)
+                self.assertEqual(dispatch(manager, request), request_id)
+                self.assertEqual(len(manager.snapshot()), 1)
+                self.assertEqual(list(claim.parent.iterdir()), [])
+            finally:
+                manager.close()
 
     def exchange(self, args, requests):
         process = subprocess.run(args, input="".join(json.dumps(request) + "\n" for request in requests),

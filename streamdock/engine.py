@@ -11,7 +11,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 import os
 import re
 
-from .files import atomic_json, clean_filename, read_json, remove_stage, validate_url
+from .files import atomic_json, clean_filename, media_type, read_json, remove_stage, validate_url
 from .limits import Stopped as Paused
 
 
@@ -19,7 +19,10 @@ BUFFER_SIZE = 128 * 1024
 MIN_BLOCK_SIZE = 1024 * 1024
 NORMAL = "normal"
 SEGMENTED = "segmented"
-METHODS = frozenset({NORMAL, SEGMENTED})
+AUTO = "auto"
+METHODS = frozenset({NORMAL, SEGMENTED, AUTO})
+AUTO_SEGMENT_MIN_SIZE = 8 * 1024 * 1024
+RANGE_REJECTED = {400, 405, 412, 416, 501}
 TIMEOUT = 8
 RETRYABLE_CODES = {408, 425, 429, 500, 502, 503, 504}
 NETWORK_ERRORS = (URLError, TimeoutError, ConnectionError, HTTPException)
@@ -51,6 +54,15 @@ class Layout:
     size: int
     etag: str
     block_size: int
+    mime: str = ""
+
+
+@dataclass(frozen=True)
+class StreamLayout:
+    url: str
+    size: int
+    etag: str
+    name: str | None
 
 
 @contextmanager
@@ -109,15 +121,15 @@ def _probe(url, workers, limits, stop):
             if response.status != 206 or not _is_identity(response):
                 return None, None
             match = re.fullmatch(r"bytes 0-0/(\d+)", response.headers.get("Content-Range", ""), re.I)
-            etag = response.headers.get("ETag", "")
-            if not match or not re.fullmatch(r'"[\x21\x23-\x7e\x80-\xff]*"', etag):
+            etag = _strong_etag(response)
+            if not match or etag is None:
                 return None, None
             size = int(match[1])
             if size < 1:
                 return None, None
             blocks = workers * 8
             block_size = max(MIN_BLOCK_SIZE, (size + blocks - 1) // blocks)
-            return Layout(response.url, size, etag, block_size), _response_filename(response)
+            return Layout(response.url, size, etag, block_size, media_type(response.headers.get("Content-Type"))), _response_filename(response)
     except HTTPError as error:
         if error.code in {400, 405, 416, 501}:
             error.close()
@@ -127,6 +139,11 @@ def _probe(url, workers, limits, stop):
 
 def _is_identity(response):
     return response.headers.get("Content-Encoding", "identity").strip().lower() == "identity"
+
+
+def _strong_etag(response):
+    value = response.headers.get("ETag", "")
+    return value if re.fullmatch(r'"[\x21\x23-\x7e\x80-\xff]*"', value) else None
 
 
 def _response_filename(response):
@@ -166,20 +183,89 @@ def _copy_response(response, output, expected, add_bytes, limits, *events):
         add_bytes(len(data))
 
 
-def _single_stream(url, output_path, stop, report, add_bytes, limits):
-    _check_stop(stop)
-    with _request(limits, url, (stop,)) as response:
-        if response.status != 200 or not _is_identity(response):
-            raise TransferError("The server did not send a complete, unencoded file.")
-        size = _content_length(response)
-        if response.headers.get("Transfer-Encoding"):
-            size = None
+def _write_response(response, output, size, add_bytes, limits, *events):
+    try:
+        _copy_response(response, output, size, add_bytes, limits, *events)
+    finally:
+        output.flush()
+        os.fsync(output.fileno())
+
+
+def _range_matches(response, layout, first, end):
+    if (response.status != 206 or response.url != layout.url or not _is_identity(response)
+            or response.headers.get("Content-Range", "").lower() != f"bytes {first}-{end}/{layout.size}"
+            or response.headers.get("ETag") != layout.etag):
+        return False
+    try:
+        return _content_length(response) in {None, end - first + 1}
+    except TransferError:
+        return False
+
+
+def _saved_stream(metadata, output):
+    try:
+        layout = StreamLayout(**read_json(metadata))
+        offset = output.stat().st_size
+        if (type(layout.size) is int and 0 < offset < layout.size
+                and isinstance(layout.url, str) and isinstance(layout.etag, str)
+                and re.fullmatch(r'"[\x21\x23-\x7e\x80-\xff]*"', layout.etag)
+                and (layout.name is None or isinstance(layout.name, str))):
+            return layout, offset
+    except (FileNotFoundError, TypeError, ValueError):
+        pass
+    return None, 0
+
+
+def _full_stream(response, output_path, metadata, report, add_bytes, limits, stop, on_response):
+    if response.status != 200 or not _is_identity(response):
+        raise TransferError("The server did not send a complete, unencoded file.")
+    size = _content_length(response) if not response.headers.get("Transfer-Encoding") else None
+    if on_response is not None:
+        on_response(size, media_type(response.headers.get("Content-Type")))
+    etag = _strong_etag(response)
+    name = _response_filename(response)
+    had_partial = output_path.exists()
+    with output_path.open("wb") as output:
+        # Truncate before replacing the validator so a crash cannot attach it to old bytes.
+        if size and etag:
+            if had_partial:
+                os.fsync(output.fileno())
+            atomic_json(metadata, asdict(StreamLayout(response.url, size, etag, name)))
+        else:
+            metadata.unlink(missing_ok=True)
         report(0, size, "Single stream")
-        with output_path.open("wb") as output:
-            _copy_response(response, output, size, add_bytes, limits, stop)
-            output.flush()
-            os.fsync(output.fileno())
-        return _response_filename(response)
+        _write_response(response, output, size, add_bytes, limits, stop)
+    return name
+
+
+def _single_stream(url, output_path, stop, report, add_bytes, limits, on_response):
+    _check_stop(stop)
+    if output_path.is_symlink():
+        raise TransferError("The staged download file is a symbolic link.")
+    metadata = output_path.with_name("stream.json")
+    layout, offset = _saved_stream(metadata, output_path)
+    if layout:
+        end = layout.size - 1
+        headers = {"Range": f"bytes={offset}-{end}", "If-Range": layout.etag}
+        try:
+            with _request(limits, url, (stop,), headers) as response:
+                if _range_matches(response, layout, offset, end):
+                    if on_response is not None:
+                        on_response(layout.size, media_type(response.headers.get("Content-Type")))
+                    report(offset, layout.size, "Single stream")
+                    with output_path.open("ab") as output:
+                        _write_response(response, output, layout.size - offset, add_bytes, limits, stop)
+                    return _response_filename(response) or (clean_filename(layout.name) if layout.name else None)
+                if response.status == 200:
+                    return _full_stream(response, output_path, metadata, report, add_bytes, limits, stop, on_response)
+        except RangeUnavailable:
+            _check_stop(stop)
+        except HTTPError as error:
+            if error.code not in RANGE_REJECTED:
+                raise
+            error.close()
+    with _request(limits, url, (stop,)) as response:
+        return _full_stream(response, output_path, metadata, report, add_bytes, limits, stop, on_response)
 
 
 def _block_size(path, size):
@@ -203,20 +289,12 @@ def _fetch_block(url, layout, block, stop, abort, add_bytes, limits):
     headers = {"Range": f"bytes={first}-{end}", "If-Range": layout.etag}
     try:
         with _request(limits, url, (stop, abort), headers) as response:
-            expected_range = f"bytes {first}-{end}/{layout.size}"
-            if (response.status != 206 or response.url != layout.url or not _is_identity(response)
-                    or response.headers.get("Content-Range", "").lower() != expected_range
-                    or response.headers.get("ETag") != layout.etag
-                    or _content_length(response) not in {None, size - offset}):
+            if not _range_matches(response, layout, first, end):
                 raise RangeUnavailable()
             with path.open("ab") as output:
-                try:
-                    _copy_response(response, output, size - offset, add_bytes, limits, stop, abort)
-                finally:
-                    output.flush()
-                    os.fsync(output.fileno())
+                _write_response(response, output, size - offset, add_bytes, limits, stop, abort)
     except HTTPError as error:
-        if error.code in {400, 405, 412, 416, 501}:
+        if error.code in RANGE_REJECTED:
             error.close()
             raise RangeUnavailable() from error
         raise
@@ -262,29 +340,36 @@ def _assemble(blocks, output_path, stop):
 
 
 def download(url: str, stage: Path, workers: int, stop: Event, report, add_bytes, limits, *,
-             method=NORMAL, on_fallback=None):
+             method=NORMAL, on_fallback=None, on_response=None):
     """Download inside the staging directory and return the file and suggested name."""
     stage.mkdir(exist_ok=True)
     output = stage / "assembled.part"
-    if method == SEGMENTED:
+    if method in {AUTO, SEGMENTED}:
         layout, name = _retry(lambda: _probe(url, workers, limits, stop), stop)
-        if layout:
+        if layout and (method == SEGMENTED or (layout.size >= AUTO_SEGMENT_MIN_SIZE and workers > 1)):
             try:
+                if on_response is not None:
+                    on_response(layout.size, layout.mime)
                 _segmented(stage, output, layout, workers, stop, report, add_bytes, limits)
             except RangeUnavailable:
                 _check_stop(stop)
                 reason = "The server stopped honoring byte ranges or changed the file."
             else:
                 return output, name
-        else:
+        elif not layout:
             reason = "The server did not offer usable byte ranges and a strong file identifier."
+        elif workers == 1:
+            reason = "Auto used one connection because only one worker is configured."
+        else:
+            reason = "Auto used one connection because the file is smaller than 8 MiB."
         if on_fallback is not None:
             on_fallback(reason)
 
-    remove_stage(stage)
-    stage.mkdir(exist_ok=True)
-    report(0, None, "Single stream")
-    name = _retry(lambda: _single_stream(url, output, stop, report, add_bytes, limits), stop)
+    if (stage / "layout.json").is_file():
+        remove_stage(stage)
+        stage.mkdir(exist_ok=True)
+        report(0, None, "Connecting")
+    name = _retry(lambda: _single_stream(url, output, stop, report, add_bytes, limits, on_response), stop)
     return output, name
 
 

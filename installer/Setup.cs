@@ -15,14 +15,19 @@ internal static class Setup
     [STAThread]
     public static int Main(string[] args)
     {
-        string stage = Option(args, "--stage");
+        string stage = null;
         try
         {
+            stage = Option(args, "--stage");
             if (stage == null && MessageBox.Show("Install StreamDock for your Windows account?",
                 "StreamDock Setup", MessageBoxButton.OKCancel, MessageBoxImage.Question) != MessageBoxResult.OK)
                 return 0;
 
-            string python = PythonRuntime.Find(Option(args, "--python"));
+            string requested = Option(args, "--python");
+            string python = requested == null ? null : PythonRuntime.Find(requested);
+            if (python == null && !Environment.Is64BitOperatingSystem)
+                throw new InvalidOperationException("The bundled Python runtime requires 64-bit Windows. "
+                    + "On 32-bit Windows, use --python followed by the full path to Python 3.10 or newer.");
             string data = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
             string root = Path.GetFullPath(stage ?? Path.Combine(data, "Programs", "StreamDock"));
             if (stage == null)
@@ -58,7 +63,9 @@ internal static class Setup
     private static string Option(string[] args, string name)
     {
         int index = Array.IndexOf(args, name);
-        return index >= 0 && index + 1 < args.Length ? args[index + 1] : null;
+        if (index < 0) return null;
+        if (index == args.Length - 1) throw new ArgumentException("Missing value for " + name + ".");
+        return args[index + 1];
     }
 
     private static void Stage(string root, string python)
@@ -87,7 +94,19 @@ internal static class Setup
                     from.CopyTo(to);
             }
         }
-        File.WriteAllText(Path.Combine(root, "python-path.txt"), python, new UTF8Encoding(false));
+        string runtimeSetting = Path.Combine(root, "python-path.txt");
+        if (python == null)
+        {
+            try { PythonRuntime.Find(Path.Combine(root, "runtime", "python.exe")); }
+            catch (InvalidOperationException error)
+            {
+                throw new InvalidOperationException("The bundled x64 Python runtime could not start. "
+                    + "Run setup again, or use --python with a compatible Python 3.10 or newer executable.", error);
+            }
+            File.Delete(runtimeSetting); // Upgrades should use the bundled runtime by default.
+        }
+        else
+            File.WriteAllText(runtimeSetting, python, new UTF8Encoding(false));
         File.Delete(Path.Combine(root, "streamdock", "ui.py")); // Retire the Tkinter frontend during upgrades.
         var json = new JavaScriptSerializer();
         File.WriteAllText(Path.Combine(root, HostName + ".json"), json.Serialize(new

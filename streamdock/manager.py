@@ -9,7 +9,11 @@ import os
 
 from . import engine
 from .files import atomic_json, clean_filename, filename_from_url, read_json, remove_stage, validate_url
+from .folders import folder_for
 from .limits import Settings, TransferLimits
+
+
+BROWSER_TIMEOUT = "The browser handoff timed out. Retry to start it in StreamDock."
 
 
 @dataclass
@@ -37,6 +41,10 @@ class Transfer:
     priority: int = 0
     queue_order: int | None = None
     fallback_reason: str = ""
+    browser_expected_size: int | None = None
+    browser_expected_mime: str = ""
+    browser_expires_at: float | None = None
+    response_mime: str = ""
 
     @property
     def stage(self):
@@ -176,29 +184,42 @@ class DownloadManager:
                 or not 0 <= scheduled_at <= 253402214400 or not isfinite(scheduled_at)):
             raise ValueError("Choose a valid time to start the download.")
 
-    def add(self, url, folder, filename="", *, method=engine.NORMAL, request_id=None, scheduled_at=None):
+    def _apply_folder_rule(self, destination, filename, enabled):
+        rule = folder_for(filename, self._settings.category_folders) if enabled else None
+        return self._destination(rule) if rule else destination
+
+    def add(self, url, folder, filename="", *, method=engine.NORMAL, request_id=None, scheduled_at=None,
+            automatic_folders=False, browser_expectation=None):
         url = validate_url(url)
         if method not in engine.METHODS:
             raise ValueError("Choose a valid download method.")
         self._validate_schedule(scheduled_at)
+        if browser_expectation is not None and scheduled_at is not None:
+            raise ValueError("Start this browser handoff now. Add the link in StreamDock to schedule it.")
         destination = self._destination(folder)
-        destination.mkdir(parents=True, exist_ok=True)
         name = clean_filename(filename) if filename.strip() else ""
         job_id = UUID(request_id).hex if request_id else None
         with self._lock:
             if self._closing:
                 raise RuntimeError("StreamDock is closing.")
-            job_id = self._queue_link(url, destination, method, scheduled_at, name=name, job_id=job_id)
+            if job_id in self._jobs:
+                return job_id
+            destination = self._apply_folder_rule(destination, name or filename_from_url(url), automatic_folders)
+            destination.mkdir(parents=True, exist_ok=True)
+            job_id = self._queue_link(url, destination, method, scheduled_at, name=name, job_id=job_id,
+                                      browser_expectation=browser_expectation)
             self._schedule()
             return job_id
 
-    def _queue_link(self, url, destination, method, scheduled_at, *, name="", job_id=None):
+    def _queue_link(self, url, destination, method, scheduled_at, *, name="", job_id=None, browser_expectation=None):
         if job_id in self._jobs:
             return job_id
         job_id = job_id or uuid4().hex
         self._last_queue_order = max(time_ns(), self._last_queue_order + 1)
+        size, mime, expires = browser_expectation if browser_expectation is not None else (None, "", None)
         job = Transfer(job_id, url, str(destination), name or filename_from_url(url), name,
-                       method=method, scheduled_at=scheduled_at, queue_order=self._last_queue_order)
+                       method=method, scheduled_at=scheduled_at, queue_order=self._last_queue_order,
+                       browser_expected_size=size, browser_expected_mime=mime, browser_expires_at=expires)
         self._store(job)
         return job_id
 
@@ -212,9 +233,8 @@ class DownloadManager:
             netloc = f"{netloc}:{port}"
         return parsed._replace(netloc=netloc, path=parsed.path or "/").geturl()
 
-    def _batch_rows(self, urls, destination):
-        known = {self._link_key(job.url) for job in self._jobs.values()
-                 if os.path.normcase(job.folder) == os.path.normcase(str(destination))}
+    def _batch_rows(self, urls, destination, automatic_folders):
+        known = {(self._link_key(job.url), os.path.normcase(job.folder)) for job in self._jobs.values()}
         rows = []
         for line in urls.splitlines():
             link = line.strip()
@@ -222,20 +242,22 @@ class DownloadManager:
                 continue
             try:
                 link = validate_url(link)
-                key = self._link_key(link)
+                folder = self._apply_folder_rule(destination, filename_from_url(link), automatic_folders)
+                key = self._link_key(link), os.path.normcase(str(folder))
                 status = "Duplicate" if key in known else "Ready"
                 known.add(key)
             except ValueError:
-                status = "Invalid"
-            rows.append({"url": link, "status": status})
+                rows.append({"url": link, "status": "Invalid"})
+            else:
+                rows.append({"url": link, "status": status, "folder": str(folder)})
         return rows
 
-    def preview_batch(self, urls, folder):
+    def preview_batch(self, urls, folder, automatic_folders=False):
         destination = self._destination(folder)
         with self._lock:
-            return self._batch_rows(urls, destination)
+            return self._batch_rows(urls, destination, automatic_folders)
 
-    def add_batch(self, urls, folder, method=engine.NORMAL, scheduled_at=None):
+    def add_batch(self, urls, folder, method=engine.NORMAL, scheduled_at=None, automatic_folders=False):
         if method not in engine.METHODS:
             raise ValueError("Choose a valid download method.")
         self._validate_schedule(scheduled_at)
@@ -243,14 +265,17 @@ class DownloadManager:
         with self._lock:
             if self._closing:
                 raise RuntimeError("StreamDock is closing.")
-            rows = self._batch_rows(urls, destination)
-            if any(row["status"] == "Ready" for row in rows):
-                destination.mkdir(parents=True, exist_ok=True)
+            rows = self._batch_rows(urls, destination, automatic_folders)
+            prepared = set()
             for row in rows:
                 if row["status"] != "Ready":
                     continue
                 try:
-                    row["id"] = self._queue_link(row["url"], destination, method, scheduled_at)
+                    routed = Path(row["folder"])
+                    if routed not in prepared:
+                        routed.mkdir(parents=True, exist_ok=True)
+                        prepared.add(routed)
+                    row["id"] = self._queue_link(row["url"], routed, method, scheduled_at)
                     row["status"] = "Queued"
                 except (OSError, ValueError) as error:
                     row["status"] = "Could not queue"
@@ -302,7 +327,7 @@ class DownloadManager:
             self._clean(job)
         else:
             self._update(job.id, state="Queued", error="", publish_target="", publish_identity=None,
-                         completed_at=None)
+                         completed_at=None, browser_expires_at=None)
 
     def pause_all(self):
         with self._lock:
@@ -365,8 +390,11 @@ class DownloadManager:
                 next_due = job.scheduled_at if next_due is None else min(next_due, job.scheduled_at)
                 continue
             try:
+                if job.browser_expires_at is not None and now >= job.browser_expires_at:
+                    self._update(job_id, state="Failed", error=BROWSER_TIMEOUT, speed=0)
+                    continue
                 self._update(job_id, state="Downloading", speed=0, mode="Connecting", error="",
-                             scheduled_at=None, fallback_reason="")
+                             scheduled_at=None, fallback_reason="", response_mime="")
             except OSError:
                 job.state = "Failed"
                 job.error = "Could not save the download history."
@@ -398,6 +426,7 @@ class DownloadManager:
         previous_elapsed = job.elapsed_seconds or 0.0
         recent_bytes = 0
         last_tick = started
+        received_bytes = False
 
         def report(downloaded, total, mode, parts=()):
             nonlocal recent_bytes, last_tick
@@ -412,9 +441,22 @@ class DownloadManager:
             with self._lock:
                 self._jobs[job_id].fallback_reason = reason
 
-        def add_bytes(count, part_index=None):
-            nonlocal recent_bytes, last_tick
+        def check_offer():
+            if not received_bytes and job.browser_expires_at is not None and time() >= job.browser_expires_at:
+                raise engine.TransferError(BROWSER_TIMEOUT)
+
+        def received_response(size, mime):
+            check_offer()
+            if size != job.browser_expected_size or mime != job.browser_expected_mime:
+                raise engine.TransferError("The server response did not match the browser download.")
             with self._lock:
+                self._update(job_id, total=size, response_mime=mime)
+
+        def add_bytes(count, part_index=None):
+            nonlocal recent_bytes, last_tick, received_bytes
+            with self._lock:
+                check_offer()
+                received_bytes = True
                 current = self._jobs[job_id]
                 current.downloaded += count
                 if part_index is not None:
@@ -432,7 +474,8 @@ class DownloadManager:
             if job.stage.is_symlink():
                 raise engine.TransferError("The staging directory is a symbolic link.")
             staged, name = engine.download(job.url, job.stage, workers, stop, report, add_bytes,
-                                           self._limits, method=job.method, on_fallback=fallback)
+                                           self._limits, method=job.method, on_fallback=fallback,
+                                           on_response=received_response if job.browser_expected_size is not None else None)
             with self._lock:
                 if stop.is_set():
                     raise engine.Paused()

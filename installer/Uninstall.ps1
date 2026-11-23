@@ -26,10 +26,7 @@ try {
     $shortcut = Join-Path ([Environment]::GetFolderPath('Programs')) 'StreamDock.lnk'
     [IO.File]::Delete($shortcut)
 
-    $files = 'StreamDock.exe', 'StreamDockBrowserHost.exe', 'README.md', 'python-path.txt', 'com.streamdock.browser.json',
-        'streamdock\__init__.py', 'streamdock\__main__.py', 'streamdock\browser.py', 'streamdock\desktop_service.py', 'streamdock\engine.py',
-        'streamdock\files.py', 'streamdock\limits.py', 'streamdock\manager.py', 'streamdock\ui.py',
-        'browser\manifest.json', 'browser\background.js', 'docs\architecture.md'
+    $files = 'python-path.txt', 'com.streamdock.browser.json', 'streamdock\ui.py', '@PAYLOAD_FILES@'
     foreach ($file in $files) {
         [IO.File]::Delete((Join-Path $installRoot $file))
     }
@@ -37,7 +34,7 @@ try {
         'Software\Microsoft\Windows\CurrentVersion\Uninstall\StreamDock', $false)
     [IO.File]::Delete($PSCommandPath)
 
-    foreach ($relative in 'streamdock', 'browser', 'docs', '.') {
+    foreach ($relative in 'runtime', 'streamdock', 'browser', 'docs', '.') {
         $folder = [IO.Path]::GetFullPath((Join-Path $installRoot $relative))
         if ([IO.Directory]::Exists($folder) -and [IO.Directory]::GetFileSystemEntries($folder).Length -eq 0) {
             [IO.Directory]::Delete($folder)

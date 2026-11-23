@@ -143,27 +143,24 @@
                                             </DataTemplate>
                                         </DataGridTemplateColumn.CellTemplate>
                                     </DataGridTemplateColumn>
-                                    <DataGridTemplateColumn Header="Progress" Width="97">
+                                    <DataGridTemplateColumn Header="Progress" Width="89">
                                         <DataGridTemplateColumn.CellTemplate>
                                             <DataTemplate>
                                                 <StackPanel>
                                                     <TextBlock Text="{Binding ProgressText}" FontSize="12" TextTrimming="CharacterEllipsis"/>
                                                     <ProgressBar Value="{Binding Progress, Mode=OneWay}" AutomationProperties.Name="{Binding ProgressText}" Margin="0,5,0,0"/>
-                                                    <TextBlock Text="{Binding Estimate}" TextTrimming="CharacterEllipsis" Margin="0,3,0,0">
-                                                        <TextBlock.Style>
-                                                            <Style TargetType="TextBlock" BasedOn="{StaticResource Hint}">
-                                                                <Style.Triggers>
-                                                                    <DataTrigger Binding="{Binding Estimate}" Value=""><Setter Property="Visibility" Value="Collapsed"/></DataTrigger>
-                                                                </Style.Triggers>
-                                                            </Style>
-                                                        </TextBlock.Style>
-                                                    </TextBlock>
                                                 </StackPanel>
                                             </DataTemplate>
                                         </DataGridTemplateColumn.CellTemplate>
                                     </DataGridTemplateColumn>
-                                    <DataGridTextColumn Header="Speed" Binding="{Binding Rate}" Width="78"/>
-                                    <DataGridTextColumn Header="Time taken" Binding="{Binding TimeTaken}" Width="83"/>
+                                    <DataGridTextColumn Header="Speed" Binding="{Binding Rate}" Width="74"/>
+                                    <DataGridTemplateColumn Header="Time" Width="105">
+                                        <DataGridTemplateColumn.CellTemplate>
+                                            <DataTemplate>
+                                                <TextBlock Text="{Binding TimeText}" ToolTip="{Binding TimeText}" TextTrimming="CharacterEllipsis" FontSize="12"/>
+                                            </DataTemplate>
+                                        </DataGridTemplateColumn.CellTemplate>
+                                    </DataGridTemplateColumn>
                                 </DataGrid.Columns>
                             </DataGrid>
                             <StackPanel x:Name="EmptyList" IsHitTestVisible="False" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="16,38,16,0">

@@ -1,10 +1,11 @@
 {
   "manifest_version": 3,
   "name": "StreamDock",
-  "version": "0.9.0",
-  "description": "Send direct download links to the StreamDock desktop app.",
+  "version": "0.10.0",
+  "description": "Send direct links to StreamDock and optionally choose it when a browser download starts.",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAmv+0j6Mhoutg8zsNbN5sVNBmpAyzkql6eXKZI2X7PJLHjEJdL7BbOPypmFKU/kTb6774Jq8DR2qYqCL5QO9EeQgSPkdtqVKagv87DPqvkq4SsJCfYjARePm+sH0/9VilqsEgkI1VsxK4dcbTC8WFgm3jbhBvYu5tmwyKqYKuNL1TGSZ5bLhPqfRQeJcrILo2Ppm4H4oQ4eav2xXbreXF8FI4OOLN+bSjRWGK934leYj8IJ0OXujv4f4kz258cRLG8NmJhSF4K1i776V1WRW1ETKnzOk+kUoBPwBTGVlgOlcFUTUDpkqo8BCgX8SwUQDzkjZ7zcwp2Eslb61LygveMwIDAQAB",
-  "permissions": ["contextMenus", "nativeMessaging"],
+  "permissions": ["contextMenus", "nativeMessaging", "storage", "downloads", "notifications"],
+  "icons": { "128": "icon128.png" },
   "background": { "service_worker": "background.js" },
-  "action": { "default_title": "StreamDock — right-click a link to send it" }
+  "action": { "default_title": "StreamDock download settings", "default_popup": "popup.html" }
 }

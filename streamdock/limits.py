@@ -1,9 +1,11 @@
 from collections import Counter
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from threading import Condition
 from time import monotonic
 from urllib.parse import urlsplit
+
+from .folders import validated_folders
 
 
 @dataclass(frozen=True)
@@ -12,6 +14,7 @@ class Settings:
     workers: int = 6
     per_host: int = 6
     speed_kib: int = 0
+    category_folders: dict[str, str] = field(default_factory=dict)
 
     def __post_init__(self):
         for value, minimum, maximum, label in (
@@ -22,6 +25,7 @@ class Settings:
         ):
             if type(value) is not int or not minimum <= value <= maximum:
                 raise ValueError(f"{label} must be between {minimum} and {maximum}.")
+        object.__setattr__(self, "category_folders", validated_folders(self.category_folders))
 
 
 class Stopped(Exception):

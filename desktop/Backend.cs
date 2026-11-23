@@ -35,7 +35,17 @@ internal sealed class Transfer
         get { return state == "Completed" ? 1 : total.GetValueOrDefault() > 0 ? Math.Min(1, (double)downloaded / total.Value) : 0; }
     }
 
-    public string MethodLabel { get { return method == "segmented" ? "Segmented" : "Normal"; } }
+    public string MethodLabel
+    {
+        get
+        {
+            if (FallsBack) return "Single connection";
+            if (method != "auto") return method == "segmented" ? "Segmented" : "Normal";
+            if (mode == "Single stream") return "Normal (Auto)";
+            if (mode == "Parallel ranges" || mode == "Assembling file" || mode == "Resumable stream") return "Segmented (Auto)";
+            return "Auto";
+        }
+    }
     public string DisplayState { get { return state == "Queued" && scheduled_at.HasValue ? "Scheduled" : state; } }
     public bool FallsBack { get { return method == "segmented" && mode == "Single stream"; } }
 }
@@ -45,8 +55,10 @@ internal sealed class BatchItem
     public string url { get; set; }
     public string status { get; set; }
     public string id { get; set; }
+    public string folder { get; set; }
     public string error { get; set; }
-    public string Description { get { return status + "   " + url + (String.IsNullOrEmpty(error) ? "" : "   " + error); } }
+    public string Description { get { return status + "   " + url + (String.IsNullOrEmpty(folder) ? "" : "  →  " + folder)
+        + (String.IsNullOrEmpty(error) ? "" : "   " + error); } }
 }
 
 internal sealed class Preferences
@@ -55,12 +67,15 @@ internal sealed class Preferences
     public int workers { get; set; }
     public int per_host { get; set; }
     public int speed_kib { get; set; }
+    public Dictionary<string, string> category_folders { get; set; }
+    public bool HasAutomaticFolders { get { return category_folders != null && category_folders.Count > 0; } }
 }
 
 internal sealed class BrowserLink
 {
     public string id { get; set; }
     public string url { get; set; }
+    public bool automatic { get; set; }
 }
 
 internal sealed class DashboardState

@@ -16,9 +16,10 @@ internal sealed class ScheduleField
     private readonly DatePicker date;
     private readonly TextBox time;
 
-    public ScheduleField(Panel fields)
+    public ScheduleField(Panel fields, bool allowed = true)
     {
         later = new CheckBox { Content = "Schedule for later", Margin = new Thickness(0, 12, 0, 4) };
+        if (!allowed) return;
         fields.Children.Add(later);
         var options = new StackPanel { Orientation = Orientation.Horizontal, Visibility = Visibility.Collapsed };
         DateTime start = DateTime.Now.AddHours(1);
@@ -54,7 +55,8 @@ internal sealed class BatchSheet : Sheet
 {
     private readonly Backend backend;
     private readonly TextBox urls, folder;
-    private readonly RadioButton segmented;
+    private readonly Func<string> selectedMethod;
+    private readonly CheckBox automaticFolders;
     private readonly ScheduleField schedule;
     private readonly ListBox results;
     private readonly Button preview, submit;
@@ -67,7 +69,7 @@ internal sealed class BatchSheet : Sheet
     protected override bool CloseAfterSave { get { return canClose; } }
     protected override bool CanSubmit { get { return hasReady; } }
 
-    public BatchSheet(Window owner, Backend backend, string destination) : base(owner, "Batch download", "Queue links")
+    public BatchSheet(Window owner, Backend backend, string destination, bool folderRules = false) : base(owner, "Batch download", "Queue links")
     {
         this.backend = backend;
         urls = Input("", "Download links");
@@ -79,7 +81,8 @@ internal sealed class BatchSheet : Sheet
         Caption("Download links, one per line", urls);
         Fields.Children.Add(urls);
         folder = FolderField(destination);
-        segmented = MethodField();
+        automaticFolders = FolderRulesField(folder, folderRules);
+        selectedMethod = MethodField();
         schedule = new ScheduleField(Fields);
 
         summary = new TextBlock { Text = "Preview to check links for duplicates.", TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 8, 0, 4) };
@@ -94,6 +97,8 @@ internal sealed class BatchSheet : Sheet
         submit.IsEnabled = false;
         urls.TextChanged += delegate { ResetPreview(); };
         folder.TextChanged += delegate { ResetPreview(); };
+        automaticFolders.Checked += delegate { ResetPreview(); };
+        automaticFolders.Unchecked += delegate { ResetPreview(); };
         Window.Loaded += delegate { urls.Focus(); };
     }
 
@@ -113,10 +118,11 @@ internal sealed class BatchSheet : Sheet
         hasReady = false;
         preview.IsEnabled = submit.IsEnabled = false;
         string links = urls.Text, path = Destination;
+        bool useRules = automaticFolders.IsChecked == true;
         try
         {
-            BatchItem[] choices = await backend.Request<BatchItem[]>(new { action = "preview_batch", urls = links, folder = path });
-            if (links != urls.Text || path != Destination || !Window.IsVisible) return;
+            BatchItem[] choices = await backend.Request<BatchItem[]>(new { action = "preview_batch", urls = links, folder = path, automatic_folders = useRules });
+            if (links != urls.Text || path != Destination || useRules != (automaticFolders.IsChecked == true) || !Window.IsVisible) return;
             previewedLinks = links;
             previewedDestination = path;
             ShowResults(choices, "Ready");
@@ -144,13 +150,13 @@ internal sealed class BatchSheet : Sheet
         if (previewedLinks != urls.Text || previewedDestination != Destination)
             throw new ArgumentException("Preview the current links and folder before queueing.");
         double? start = schedule.Timestamp();
-        preview.IsEnabled = urls.IsEnabled = folder.IsEnabled = false;
+        preview.IsEnabled = urls.IsEnabled = folder.IsEnabled = automaticFolders.IsEnabled = false;
         try
         {
             BatchItem[] items = await backend.Request<BatchItem[]>(new
             {
                 action = "add_batch", urls = previewedLinks, folder = previewedDestination,
-                method = segmented.IsChecked == true ? "segmented" : "normal", scheduled_at = start
+                method = selectedMethod(), scheduled_at = start, automatic_folders = automaticFolders.IsChecked == true
             });
             BatchItem first = items.FirstOrDefault(item => item.status == "Queued");
             if (first != null) TransferId = first.id;
@@ -158,7 +164,7 @@ internal sealed class BatchSheet : Sheet
             hasReady = items.Any(item => item.status == "Could not queue");
             canClose = first != null && !hasReady;
         }
-        finally { preview.IsEnabled = urls.IsEnabled = folder.IsEnabled = true; }
+        finally { preview.IsEnabled = urls.IsEnabled = folder.IsEnabled = automaticFolders.IsEnabled = true; }
     }
 }
 

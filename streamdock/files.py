@@ -2,20 +2,34 @@ import json
 import os
 import re
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from urllib.parse import unquote, urlsplit
 
 
 def atomic_json(path: Path, data):
-    temporary = path.with_suffix(".tmp")
-    with temporary.open("w", encoding="utf-8") as handle:
-        json.dump(data, handle, ensure_ascii=False)
-        handle.flush()
-        os.fsync(handle.fileno())
-    os.replace(temporary, path)
+    temporary = None
+    try:
+        with NamedTemporaryFile("w", encoding="utf-8", dir=path.parent, prefix=f"{path.stem}-",
+                                suffix=".tmp", delete=False) as handle:
+            temporary = Path(handle.name)
+            json.dump(data, handle, ensure_ascii=False)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, path)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
 
 
 def read_json(path: Path):
     return json.loads(path.read_text(encoding="utf-8"))
+
+
+def media_type(value):
+    if not isinstance(value, str):
+        return ""
+    value = value.split(";", 1)[0].strip().lower()
+    return value if re.fullmatch(r"[a-z0-9!#$&^_.+-]+/[a-z0-9!#$&^_.+-]+", value) else ""
 
 
 def clean_filename(name: str) -> str:
@@ -51,8 +65,8 @@ def remove_stage(stage: Path):
     if not stage.is_dir() or stage.is_symlink():
         return
     for path in stage.iterdir():
-        if (path.name in {"layout.json", "layout.tmp", "assembled.part"}
-                or re.fullmatch(r"block-\d+\.part", path.name)):
+        if (path.name in {"layout.json", "layout.tmp", "stream.json", "stream.tmp", "assembled.part"}
+                or re.fullmatch(r"block-\d+\.part|(?:stream|layout)-[a-z0-9_]{8}\.tmp", path.name)):
             path.unlink()
     try:
         stage.rmdir()

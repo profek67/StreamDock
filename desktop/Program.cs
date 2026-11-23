@@ -17,10 +17,16 @@ internal static class Program
             if (!HasDownloadEngine(root)) root = Path.GetFullPath(Path.Combine(root, ".."));
             if (!HasDownloadEngine(root))
                 throw new InvalidOperationException("Open StreamDock.exe from the StreamDock project folder.");
-            if (python == null) python = PythonRuntime.Find(null);
+            if (python == null) python = PythonRuntime.Find(null, root);
             if (data == null) data = Path.Combine(root, ".streamdock-data");
 #else
-            if (python == null) python = File.ReadAllText(Path.Combine(root, "python-path.txt")).Trim();
+            if (python == null)
+            {
+                string preference = Path.Combine(root, "python-path.txt");
+                python = File.Exists(preference) ? File.ReadAllText(preference).Trim() : Path.Combine(root, "runtime", "python.exe");
+                if (!File.Exists(python))
+                    throw new InvalidOperationException("The configured Python runtime is missing. Reinstall StreamDock or supply --python.");
+            }
 #endif
             bool handoff = Array.IndexOf(args, "--handoff") >= 0;
             using (var backend = new Backend(python, root, data))

@@ -19,9 +19,9 @@ flowchart LR
 
 ```mermaid
 flowchart TD
-    Method{Selected download method} -->|Normal by default| Stream[Fetch a single stream]
-    Method -->|Segmented| Probe[GET with a one-byte range]
-    Probe --> Ranges{Partial response with a strong ETag?}
+    Method{Selected download method} -->|Normal by default| Stream[Fetch or resume one stream]
+    Method -->|Segmented or Auto| Probe[GET with a one-byte range]
+    Probe --> Ranges{Validated range and selected mode permits segmentation?}
     Ranges -->|Yes| Layout[Validate or create the block layout]
     Layout --> Workers[Workers claim remaining blocks]
     Workers --> Retry[Retry transient errors from the last saved byte]
@@ -56,10 +56,10 @@ stateDiagram-v2
 
 The queue manager owns state transitions and the desktop reads snapshots on its UI thread. Each download stages files under a job-specific directory in its destination folder. The manager records publication before moving a complete file into place so it can recover if interrupted during that step. Existing names are preserved by choosing a numbered filename where needed.
 
-Workers claim blocks on demand so a fast connection can pick up additional blocks after finishing its current one. Each partial block resumes from its recorded file length. The engine reuses saved blocks only after a fresh probe confirms the final URL, file length, strong ETag, and block layout. Single-stream downloads restart at byte zero after interruption. [HTTP Semantics, RFC 9110](https://www.rfc-editor.org/rfc/rfc9110.html#name-range-requests)
+Workers claim blocks on demand so a fast connection can pick up additional blocks after finishing its current one. Each partial block resumes from its recorded file length. The engine reuses saved blocks only after a fresh probe confirms the final URL, file length, strong ETag, and block layout. Normal downloads save their own strong ETag and ask for the remaining range with If-Range. Auto mode chooses parallel transfers for eligible files of at least 8 MiB with multiple available workers. [HTTP Semantics, RFC 9110](https://www.rfc-editor.org/rfc/rfc9110.html#name-range-requests)
 
 Requests reserve a per-host slot for the duration of a response. A redirect releases the old slot before reserving one for the next host. A shared token bucket meters payload reads across every worker and download. Changes to the host limit and speed limit apply during transfers. The download and worker limits apply as the scheduler starts work. Changing the number of workers preserves the block boundaries saved by an earlier attempt.
 
 In one simulated 16 MiB run, the 1 MiB minimum block profile reached 3.3 MiB/s with one worker, 6.1 MiB/s with three, and 9.4 MiB/s with six. A 4 MiB minimum reached 12.0 MiB/s with six workers on the same test. The default uses six workers and a 1 MiB minimum to give smaller transfers more usable segments. The minimum still allows block size to grow with file size. Run `python tools/benchmark.py` to compare the profiles on another machine.
 
-The browser extension sends an explicitly selected link to the native host. The host checks the registered extension identity and writes the URL to a local inbox using an atomic rename. The desktop opens a confirmation form. When the user confirms, the request ID becomes the transfer ID so the same inbox entry can be processed safely after an interruption. [Chrome native messaging](https://developer.chrome.com/docs/extensions/develop/concepts/native-messaging) · [Edge native messaging](https://learn.microsoft.com/en-us/microsoft-edge/extensions/developer-guide/native-messaging)
+The browser extension sends an explicitly selected link to the native host. The host checks the registered extension identity and writes the URL to a local inbox using an atomic rename. The desktop opens a confirmation form and claims the request before queueing it. The request ID becomes the transfer ID, so an accepted request remains safe to retry. The optional browser prompt uses the same confirmation flow and an expiring request. [Chrome native messaging](https://developer.chrome.com/docs/extensions/develop/concepts/native-messaging) · [Edge native messaging](https://learn.microsoft.com/en-us/microsoft-edge/extensions/developer-guide/native-messaging)

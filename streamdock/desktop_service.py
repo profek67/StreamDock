@@ -8,7 +8,8 @@ from uuid import UUID
 import json
 import sys
 
-from .browser import BrowserLink, next_link
+from .browser import BrowserLink, claim_link, next_link
+from .files import validate_url
 from .limits import Settings
 from .manager import AlreadyRunning, DownloadManager
 
@@ -16,15 +17,19 @@ from .manager import AlreadyRunning, DownloadManager
 def state(manager):
     jobs = manager.snapshot()
     link = next_link(manager.data_path, {job.id for job in jobs})
+    inbox = {"id": link.id, "url": link.url} if link else None
+    if link and link.expectation is not None:
+        inbox["automatic"] = True
     return {
         "jobs": [{**{key: value for key, value in asdict(job).items()
-                      if key not in {"url", "name_override", "publish_target", "publish_identity"}},
+                      if key not in {"url", "name_override", "publish_target", "publish_identity",
+                                     "browser_expected_size", "browser_expected_mime", "browser_expires_at", "response_mime"}},
                   "eta_seconds": job.eta_seconds}
                  for job in jobs],
         "settings": asdict(manager.settings),
         "connections": manager.connections(),
         "load_warnings": manager.load_warnings,
-        "inbox": {"id": link.id, "url": link.url} if link else None,
+        "inbox": inbox,
     }
 
 
@@ -33,13 +38,12 @@ def dispatch(manager, request):
     if action == "snapshot":
         return state(manager)
     if action == "add":
-        return manager.add(request["url"], request["folder"], request["filename"],
-                           method=request["method"], request_id=request.get("request_id"),
-                           scheduled_at=request.get("scheduled_at"))
+        return add_download(manager, request)
     if action == "preview_batch":
-        return manager.preview_batch(request["urls"], request["folder"])
+        return manager.preview_batch(request["urls"], request["folder"], request.get("automatic_folders", False))
     if action == "add_batch":
-        return manager.add_batch(request["urls"], request["folder"], request["method"], request.get("scheduled_at"))
+        return manager.add_batch(request["urls"], request["folder"], request["method"], request.get("scheduled_at"),
+                                 request.get("automatic_folders", False))
     if action == "pause":
         manager.pause(request["id"])
     elif action == "resume":
@@ -60,6 +64,22 @@ def dispatch(manager, request):
     else:
         raise ValueError("Unknown desktop action.")
     return None
+
+
+def add_download(manager, request):
+    options = dict(method=request["method"], scheduled_at=request.get("scheduled_at"),
+                   automatic_folders=request.get("automatic_folders", False))
+    url, folder, name = request["url"], request["folder"], request["filename"]
+    if not request.get("request_id"):
+        return manager.add(url, folder, name, **options)
+    request_id = UUID(request["request_id"]).hex
+    existing = next((job for job in manager.snapshot() if job.id == request_id), None)
+    if existing:
+        if existing.url != validate_url(url):
+            raise ValueError("The download link does not match the browser offer.")
+        return request_id
+    with claim_link(manager.data_path, request_id, url) as link:
+        return manager.add(url, folder, name, request_id=request_id, browser_expectation=link.expectation, **options)
 
 
 def reply(*, value=None, error=None, code=None):

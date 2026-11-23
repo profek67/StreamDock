@@ -6,9 +6,9 @@ using Microsoft.Win32;
 
 internal static class PythonRuntime
 {
-    internal static string Find(string requested)
+    internal static string Find(string requested, string root = null)
     {
-        IEnumerable<string> candidates = requested == null ? PythonCandidates() : new[] { requested };
+        IEnumerable<string> candidates = requested == null ? PythonCandidates(root) : new[] { requested };
         foreach (string path in candidates)
         {
             if (!File.Exists(path)) continue;
@@ -32,8 +32,9 @@ internal static class PythonRuntime
             + "then reopen StreamDock. If Python is already installed, use --python followed by the full path to python.exe.");
     }
 
-    private static IEnumerable<string> PythonCandidates()
+    private static IEnumerable<string> PythonCandidates(string root)
     {
+        if (root != null) yield return Path.Combine(root, "runtime", "python.exe");
         foreach (string path in RegisteredPythonCandidates())
             yield return path;
         foreach (string directory in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(';'))

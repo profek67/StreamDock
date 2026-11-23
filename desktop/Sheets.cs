@@ -66,10 +66,10 @@ internal abstract class Sheet
         return result;
     }
 
-    protected TextBox FolderField(string destination)
+    protected TextBox FolderField(string destination, string label = "Save to")
     {
-        var folder = Input(destination, "Save to");
-        Caption("Save to", folder);
+        var folder = Input(destination, label);
+        Caption(label, folder);
         var row = new DockPanel();
         var browse = new Button { Content = "Browse…", Margin = new Thickness(7, 0, 0, 0) };
         DockPanel.SetDock(browse, Dock.Right);
@@ -89,21 +89,35 @@ internal abstract class Sheet
         return folder;
     }
 
-    protected RadioButton MethodField()
+    protected CheckBox FolderRulesField(TextBox folder, bool configured)
+    {
+        var rules = new CheckBox { Content = "Use automatic folders", Margin = new Thickness(0, 7, 0, 0), IsChecked = configured };
+        if (configured)
+        {
+            Fields.Children.Add(rules);
+            folder.TextChanged += delegate { rules.IsChecked = false; };
+        }
+        return rules;
+    }
+
+    protected Func<string> MethodField()
     {
         Caption("Download method");
         var methods = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 4, 0, 4) };
         var normal = new RadioButton { Content = "Normal", GroupName = "Method", IsChecked = true, Margin = new Thickness(0, 0, 21, 0) };
-        var segmented = new RadioButton { Content = "Segmented", GroupName = "Method" };
+        var segmented = new RadioButton { Content = "Segmented", GroupName = "Method", Margin = new Thickness(0, 0, 21, 0) };
+        var automatic = new RadioButton { Content = "Auto", GroupName = "Method" };
         methods.Children.Add(normal);
         methods.Children.Add(segmented);
+        methods.Children.Add(automatic);
         Fields.Children.Add(methods);
         var explanation = new TextBlock { Text = "Downloads the file over one connection.", TextWrapping = TextWrapping.Wrap,
             Style = (Style)Window.FindResource("Hint"), Margin = new Thickness(0, 1, 0, 0) };
         normal.Checked += delegate { explanation.Text = "Downloads the file over one connection."; };
         segmented.Checked += delegate { explanation.Text = "Requests parts in parallel when the server supports safe byte ranges."; };
+        automatic.Checked += delegate { explanation.Text = "Chooses Segmented for large files when the server supports safe byte ranges."; };
         Fields.Children.Add(explanation);
-        return segmented;
+        return () => automatic.IsChecked == true ? "auto" : segmented.IsChecked == true ? "segmented" : "normal";
     }
 }
 
@@ -112,12 +126,13 @@ internal sealed class DownloadSheet : Sheet
     private readonly Backend backend;
     private readonly BrowserLink link;
     private readonly TextBox url, folder, fileName;
-    private readonly RadioButton segmented;
+    private readonly Func<string> selectedMethod;
+    private readonly CheckBox automaticFolders;
     private readonly ScheduleField schedule;
     public string Destination { get { return folder.Text.Trim(); } }
     public string TransferId { get; private set; }
 
-    public DownloadSheet(Window owner, Backend backend, string destination, BrowserLink handoff)
+    public DownloadSheet(Window owner, Backend backend, string destination, BrowserLink handoff, bool folderRules = false)
         : base(owner, handoff == null ? "New download" : "Download from browser", "Start download")
     {
         this.backend = backend;
@@ -127,23 +142,26 @@ internal sealed class DownloadSheet : Sheet
         Fields.Children.Add(url);
 
         folder = FolderField(destination);
+        automaticFolders = FolderRulesField(folder, folderRules);
 
         fileName = Input("", "File name (optional)");
         Caption("File name (optional)", fileName);
         Fields.Children.Add(fileName);
 
-        segmented = MethodField();
-        schedule = new ScheduleField(Fields);
+        selectedMethod = MethodField();
+        schedule = new ScheduleField(Fields, handoff == null || !handoff.automatic);
         Window.Loaded += delegate { (handoff == null ? url : folder).Focus(); };
     }
 
     protected override async Task Save()
     {
+        string address = url.Text.Trim();
         TransferId = await backend.Request<string>(new
         {
-            action = "add", url = url.Text.Trim(), folder = Destination, filename = fileName.Text.Trim(),
-            method = segmented.IsChecked == true ? "segmented" : "normal",
-            request_id = link == null ? null : link.id, scheduled_at = schedule.Timestamp()
+            action = "add", url = address, folder = Destination, filename = fileName.Text.Trim(),
+            method = selectedMethod(), automatic_folders = automaticFolders.IsChecked == true,
+            request_id = link != null && String.Equals(address, link.url, StringComparison.Ordinal) ? link.id : null,
+            scheduled_at = schedule.Timestamp()
         });
     }
 
@@ -166,6 +184,7 @@ internal sealed class SettingsSheet : Sheet
 {
     private readonly Backend backend;
     private readonly TextBox[] inputs;
+    private readonly Dictionary<string, TextBox> categoryInputs = new Dictionary<string, TextBox>();
     private readonly TextBlock liveConnections;
 
     public SettingsSheet(Window owner, Backend backend, DashboardState snapshot) : base(owner, "Transfer settings", "Save settings")
@@ -192,6 +211,18 @@ internal sealed class SettingsSheet : Sheet
         liveConnections = new TextBlock { TextWrapping = TextWrapping.Wrap, Style = (Style)Window.FindResource("Hint") };
         Fields.Children.Add(liveConnections);
         ShowConnections(snapshot.connections);
+        Caption("Automatic download folders");
+        Fields.Children.Add(new TextBlock
+        {
+            Text = "Rules use the file extension from the name you enter or the download link.",
+            Style = (Style)Window.FindResource("Hint"), TextWrapping = TextWrapping.Wrap
+        });
+        foreach (string category in new[] { "archives", "videos", "documents", "installers" })
+        {
+            string current;
+            if (initial.category_folders == null || !initial.category_folders.TryGetValue(category, out current)) current = "";
+            categoryInputs.Add(category, FolderField(current, Char.ToUpperInvariant(category[0]) + category.Substring(1)));
+        }
     }
 
     public void ShowConnections(Dictionary<string, int> hosts)
@@ -211,7 +242,12 @@ internal sealed class SettingsSheet : Sheet
         }
         await backend.Request<object>(new
         {
-            action = "settings", settings = new Preferences { active = values[0], workers = values[1], per_host = values[2], speed_kib = values[3] }
+            action = "settings",
+            settings = new
+            {
+                active = values[0], workers = values[1], per_host = values[2], speed_kib = values[3],
+                category_folders = categoryInputs.ToDictionary(entry => entry.Key, entry => entry.Value.Text.Trim())
+            }
         });
     }
 }

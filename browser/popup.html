@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>StreamDock download settings</title>
+  <style>
+    body { color: #272522; background: #fcfaf7; font: 14px/1.45 system-ui, sans-serif; margin: 18px; width: 275px; }
+    h1 { font-size: 18px; margin: 0 0 12px; }
+    label { display: flex; align-items: baseline; gap: 7px; font-weight: 600; }
+    input { accent-color: #8a5023; }
+    p { margin: 10px 0 0; }
+    #status:empty { display: none; }
+  </style>
+</head>
+<body>
+  <h1>StreamDock</h1>
+  <label><input id="offers" type="checkbox" disabled> Offer StreamDock when downloads start</label>
+  <p>Your browser keeps downloading until you choose StreamDock. Confirm the destination in the desktop app.</p>
+  <p>You can also right-click a direct link and choose <strong>Download with StreamDock</strong>.</p>
+  <p id="status" role="status"></p>
+  <script src="popup.js"></script>
+</body>
+</html>
