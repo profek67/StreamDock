@@ -1,0 +1,1 @@
+"""StreamDock desktop download manager."""

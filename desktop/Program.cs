@@ -1,0 +1,60 @@
+using System;
+using System.IO;
+using System.Windows.Forms;
+
+internal static class Program
+{
+    [STAThread]
+    public static int Main(string[] args)
+    {
+        Application.EnableVisualStyles();
+        Application.SetCompatibleTextRenderingDefault(false);
+        try
+        {
+            string root = AppDomain.CurrentDomain.BaseDirectory;
+            string python = Argument(args, "--python");
+            string data = Argument(args, "--data-dir");
+#if PORTABLE
+            if (!HasDownloadEngine(root)) root = Path.GetFullPath(Path.Combine(root, ".."));
+            if (!HasDownloadEngine(root))
+                throw new InvalidOperationException("Open StreamDock.exe from the StreamDock project folder.");
+            if (python == null) python = Setup.FindPython(null);
+            if (data == null) data = Path.Combine(root, ".streamdock-data");
+#else
+            if (python == null) python = File.ReadAllText(Path.Combine(root, "python-path.txt")).Trim();
+#endif
+            bool handoff = Array.IndexOf(args, "--handoff") >= 0;
+            using (var backend = new Backend(python, root, data))
+            {
+                try { backend.Connect().GetAwaiter().GetResult(); }
+                catch (BackendException error)
+                {
+                    if (handoff && error.Code == "already_running") return 0;
+                    throw;
+                }
+                Application.Run(new MainWindow(backend));
+            }
+            return 0;
+        }
+        catch (Exception error)
+        {
+            MessageBox.Show(error.Message, "StreamDock", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            return 1;
+        }
+    }
+
+#if PORTABLE
+    private static bool HasDownloadEngine(string folder)
+    {
+        return File.Exists(Path.Combine(folder, "streamdock", "desktop_service.py"));
+    }
+#endif
+
+    private static string Argument(string[] args, string name)
+    {
+        int index = Array.IndexOf(args, name);
+        if (index < 0) return null;
+        if (index == args.Length - 1) throw new ArgumentException("Missing value for " + name + ".");
+        return args[index + 1];
+    }
+}
