@@ -5,7 +5,6 @@ using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Documents;
 using System.Windows.Media;
-using System.Windows.Media.Animation;
 
 internal sealed class PartRow : DisplayItem
 {
@@ -70,8 +69,7 @@ internal sealed class TransferInspector
         if (changed)
         {
             body.ScrollToTop();
-            if (SystemParameters.ClientAreaAnimation)
-                body.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(0.45, 1, TimeSpan.FromMilliseconds(150)) { FillBehavior = FillBehavior.Stop });
+            Motion.Reveal(body);
         }
 
         TextBlock title = window.Find<TextBlock>("DetailFile");
@@ -81,7 +79,7 @@ internal sealed class TransferInspector
         string amount = Readout.Bytes(job.downloaded) + (job.total.HasValue ? " of " + Readout.Bytes(job.total.Value) : "");
         string percent = job.total.HasValue || job.state == "Completed" ? (int)(job.Progress * 100) + "%" : "";
         SetText("DetailBytes", amount + (percent.Length > 0 ? "  ·  " + percent : ""));
-        progress.Value = job.Progress;
+        Motion.SetProgress(progress, job.id, job.Progress);
         AutomationProperties.SetName(progress, percent.Length > 0 ? "Transfer progress " + percent : "Transfer progress");
         var notes = new System.Collections.Generic.List<string>();
         if (job.scheduled_at.HasValue)
@@ -110,10 +108,12 @@ internal sealed class TransferInspector
         }
         SetText("DetailNote", String.Join(Environment.NewLine, notes));
         window.Find<TextBlock>("DetailNote").Visibility = notes.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
-        action.Content = job.state == "Completed" ? "Open file" : job.state == "Failed" ? "Retry" : job.state == "Paused" ? "Resume" : "Pause";
-        action.IsEnabled = allowActions && job.state != "Pausing";
+        action.Content = job.state == "Completed" ? "Open file" : job.state == "Failed" ? "Retry" :
+            job.state == "Canceled" ? "Restart" : job.state == "Paused" ? "Resume" : "Pause";
+        action.IsEnabled = allowActions && !job.IsStopping;
         folder.IsEnabled = allowActions;
-        ShowStages(job);
+        stages.Visibility = job.state == "Canceled" ? Visibility.Collapsed : Visibility.Visible;
+        if (stages.Visibility == Visibility.Visible) ShowStages(job);
 
         int count = job.parts == null ? 0 : job.parts.Length;
         parts.Visibility = count == 0 ? Visibility.Collapsed : Visibility.Visible;

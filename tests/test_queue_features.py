@@ -2,8 +2,10 @@ import tempfile
 import unittest
 from pathlib import Path
 from time import time
+from unittest.mock import patch
 
 from streamdock.desktop_service import dispatch, state
+from streamdock.files import atomic_json, read_json
 from streamdock.limits import Settings
 from streamdock.manager import DownloadManager, Transfer
 from test_transfers import PAYLOAD, serve, wait_until
@@ -151,6 +153,106 @@ class QueueFeatureTests(unittest.TestCase):
             self.manager = DownloadManager(self.history)
             self.assertEqual(self.manager.snapshot(), [])
             self.assertEqual((self.folder / "keep.bin").read_bytes(), PAYLOAD)
+
+    def test_canceled_scheduled_download_stays_canceled_after_reopening(self):
+        job_id = self.manager.add("https://example.com/later.bin", self.folder, scheduled_at=self.tomorrow)
+        dispatch(self.manager, {"action": "cancel", "id": job_id})
+        self.close()
+        self.manager = DownloadManager(self.history)
+        job = self.manager.snapshot()[0]
+        self.assertEqual(job.state, "Canceled")
+        self.assertIsNone(job.scheduled_at)
+        self.assertEqual(job.downloaded, 0)
+        preview = dispatch(self.manager, {"action": "preview_batch", "urls": job.url, "folder": job.folder})
+        self.assertEqual(preview[0]["status"], "Ready")
+        dispatch(self.manager, {"action": "remove_history", "id": job_id})
+        self.assertEqual(self.manager.snapshot(), [])
+
+    def test_startup_finishes_an_interrupted_cancellation(self):
+        job_id = self.manager.add("https://example.com/partial.bin", self.folder, scheduled_at=self.tomorrow)
+        stage = self.manager.snapshot()[0].stage
+        stage.mkdir()
+        (stage / "block-0.part").write_bytes(b"saved")
+        self.close()
+        record_path = self.history / f"{job_id}.json"
+        record = read_json(record_path)
+        record["state"] = "Canceling"
+        atomic_json(record_path, record)
+        self.manager = DownloadManager(self.history)
+        self.assertEqual(self.manager.snapshot()[0].state, "Canceled")
+        self.assertFalse(stage.exists())
+
+    def test_cancellation_keeps_files_published_by_an_older_download_inside_its_stage(self):
+        first = self.manager.add("https://example.com/first.bin", self.folder, scheduled_at=self.tomorrow)
+        second = self.manager.add("https://example.com/second.bin", self.folder, scheduled_at=self.tomorrow)
+        stage = self.manager.snapshot()[0].stage
+        stage.mkdir()
+        published = stage / "assembled.part"
+        published.write_bytes(b"another completed download")
+        self.close()
+        second_record = self.history / f"{second}.json"
+        record = read_json(second_record)
+        record.update(state="Completed", folder=str(stage), final_path=str(published))
+        atomic_json(second_record, record)
+        self.manager = DownloadManager(self.history)
+        dispatch(self.manager, {"action": "cancel", "id": first})
+        self.assertEqual(published.read_bytes(), b"another completed download")
+        with self.assertRaisesRegex(ValueError, "another download"):
+            dispatch(self.manager, {"action": "resume", "id": first})
+        dispatch(self.manager, {"action": "remove_history", "id": first})
+        self.assertEqual(published.read_bytes(), b"another completed download")
+
+    def test_startup_retries_cleanup_after_a_temporary_file_lock(self):
+        job_id = self.manager.add("https://example.com/partial.bin", self.folder, scheduled_at=self.tomorrow)
+        stage = self.manager.snapshot()[0].stage
+        stage.mkdir()
+        (stage / "assembled.part").write_bytes(b"saved")
+        with patch("streamdock.manager.remove_stage", side_effect=PermissionError("file in use")):
+            dispatch(self.manager, {"action": "cancel", "id": job_id})
+        self.assertEqual(self.manager.snapshot()[0].state, "Canceled")
+        self.assertTrue(stage.exists())
+        self.close()
+        self.manager = DownloadManager(self.history)
+        self.assertEqual(self.manager.snapshot()[0].state, "Canceled")
+        self.assertFalse(stage.exists())
+
+    def test_canceling_active_transfer_discards_partial_bytes_and_restart_starts_fresh(self):
+        with serve("slow_resumable") as (server, url):
+            job_id = self.manager.add(url, self.folder, "keep.bin")
+            self.assertTrue(server.started.wait(5))
+            wait_until(lambda: self.manager.snapshot()[0].downloaded > 0)
+            stage = self.manager.snapshot()[0].stage
+            unrelated = stage / "keep-note.txt"
+            unrelated.write_text("do not delete", encoding="utf-8")
+            dispatch(self.manager, {"action": "cancel", "id": job_id})
+            server.release.set()
+            wait_until(lambda: self.manager.idle)
+            job = self.manager.snapshot()[0]
+            self.assertEqual(job.state, "Canceled")
+            self.assertEqual(job.downloaded, 0)
+            self.assertTrue(unrelated.is_file())
+            self.assertFalse((stage / "assembled.part").exists())
+            self.assertFalse((self.folder / "keep.bin").exists())
+            server.mode = "normal"
+            dispatch(self.manager, {"action": "resume", "id": job_id})
+            wait_until(lambda: self.manager.snapshot()[0].state == "Completed")
+            self.assertEqual((self.folder / "keep.bin").read_bytes(), PAYLOAD)
+            self.assertEqual(server.requests, [(None, None), (None, None)])
+
+    def test_cancel_is_harmless_after_publication(self):
+        with serve("plain") as (_, url):
+            job_id = self.manager.add(url, self.folder, "published.bin")
+            wait_until(lambda: self.manager.snapshot()[0].state == "Completed")
+            dispatch(self.manager, {"action": "cancel", "id": job_id})
+            self.assertEqual(self.manager.snapshot()[0].state, "Completed")
+            self.assertEqual((self.folder / "published.bin").read_bytes(), PAYLOAD)
+
+    def test_source_link_is_available_only_on_explicit_request(self):
+        url = "https://example.com/private.zip?signature=example"
+        job_id = self.manager.add(url, self.folder, scheduled_at=self.tomorrow)
+        self.assertNotIn("url", state(self.manager)["jobs"][0])
+        result = dispatch(self.manager, {"action": "source_url", "id": job_id})
+        self.assertEqual(result, url)
 
     def test_segmented_fallback_reason_survives_completion(self):
         with serve("weak") as (_, url):

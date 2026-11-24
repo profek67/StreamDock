@@ -6,9 +6,10 @@ from time import monotonic, time, time_ns
 from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 import os
+import re
 
 from . import engine
-from .files import atomic_json, clean_filename, filename_from_url, read_json, remove_stage, validate_url
+from .files import atomic_json, clean_filename, filename_from_url, read_json, remove_stage, stage_is_link, validate_url
 from .folders import folder_for
 from .limits import Settings, TransferLimits
 
@@ -45,6 +46,7 @@ class Transfer:
     browser_expected_mime: str = ""
     browser_expires_at: float | None = None
     response_mime: str = ""
+    cleanup_pending: bool = False
 
     @property
     def stage(self):
@@ -153,12 +155,19 @@ class DownloadManager:
                 self._jobs[job.id] = job
                 if self._was_published(job):
                     self._mark_completed(job, Path(job.publish_target))
-                elif job.state in {"Downloading", "Pausing"} or job.publish_target:
+                elif job.state != "Canceling" and (job.state in {"Downloading", "Pausing"} or job.publish_target):
                     self._update(job.id, state="Paused", publish_target="", publish_identity=None,
                                  completed_at=None)
-                if self._jobs[job.id].state == "Completed":
-                    self._clean(job)
             except (OSError, ValueError, TypeError, KeyError):
+                self.load_warnings += 1
+        # All records must be visible before touching a stage used by another older download.
+        for job in tuple(self._jobs.values()):
+            try:
+                if job.state == "Canceling" or (job.state == "Canceled" and job.cleanup_pending):
+                    self._finish_cancellation(job)
+                elif job.state == "Completed":
+                    self._clean(job)
+            except (OSError, ValueError, TypeError):
                 self.load_warnings += 1
 
     def _store(self, job):
@@ -176,7 +185,11 @@ class DownloadManager:
     def _destination(folder):
         if not str(folder).strip():
             raise ValueError("Choose a destination folder.")
-        return Path(folder).expanduser().resolve()
+        destination = Path(folder).expanduser().resolve()
+        if any(re.fullmatch(r"\.streamdock-[\da-f]{32}", part, re.IGNORECASE | re.ASCII)
+               for part in destination.parts):
+            raise ValueError("Choose a download folder outside StreamDock's temporary folders.")
+        return destination
 
     @staticmethod
     def _validate_schedule(scheduled_at):
@@ -234,7 +247,8 @@ class DownloadManager:
         return parsed._replace(netloc=netloc, path=parsed.path or "/").geturl()
 
     def _batch_rows(self, urls, destination, automatic_folders):
-        known = {(self._link_key(job.url), os.path.normcase(job.folder)) for job in self._jobs.values()}
+        known = {(self._link_key(job.url), os.path.normcase(job.folder))
+                 for job in self._jobs.values() if job.state != "Canceled"}
         rows = []
         for line in urls.splitlines():
             link = line.strip()
@@ -305,6 +319,10 @@ class DownloadManager:
     def connections(self):
         return self._limits.connections()
 
+    def source_url(self, job_id):
+        with self._lock:
+            return self._jobs[job_id].url
+
     def pause(self, job_id):
         with self._lock:
             job = self._jobs[job_id]
@@ -317,9 +335,48 @@ class DownloadManager:
     def resume(self, job_id):
         with self._lock:
             job = self._jobs[job_id]
-            if not self._closing and job.state in {"Paused", "Failed"}:
+            if not self._closing and job.state in {"Paused", "Failed", "Canceled"}:
+                if job.state == "Canceled":
+                    self._discard_stage(job)
                 self._return_to_queue(job)
                 self._schedule()
+
+    def cancel(self, job_id):
+        with self._lock:
+            job = self._jobs[job_id]
+            if job.state not in {"Queued", "Downloading", "Pausing", "Paused", "Canceling"}:
+                return
+            if job.state != "Canceling":
+                job = self._update(job_id, state="Canceling", speed=0)
+            stop = self._active.get(job_id)
+            if stop is not None:
+                stop.set()
+            else:
+                self._finish_cancellation(job)
+                self._schedule()
+
+    def _finish_cancellation(self, job):
+        warning = ""
+        try:
+            self._discard_stage(job)
+        except ValueError as error:
+            warning = str(error)
+        except OSError:
+            warning = "Some temporary download files could not be cleared."
+        self._update(job.id, state="Canceled", downloaded=0, total=None, mode="", speed=0, error=warning, parts=(),
+                     elapsed_seconds=None, scheduled_at=None, completed_at=None, browser_expires_at=None,
+                     publish_target="", publish_identity=None, fallback_reason="", response_mime="",
+                     cleanup_pending=bool(warning))
+
+    def _stage_in_use(self, job):
+        stage = job.stage
+        return any(other.id != job.id and isinstance(other.folder, str) and Path(other.folder).is_relative_to(stage)
+                   for other in self._jobs.values())
+
+    def _discard_stage(self, job):
+        if self._stage_in_use(job):
+            raise ValueError("Saved files were kept because another download uses this temporary folder.")
+        remove_stage(job.stage)
 
     def _return_to_queue(self, job):
         if self._was_published(job):
@@ -327,7 +384,7 @@ class DownloadManager:
             self._clean(job)
         else:
             self._update(job.id, state="Queued", error="", publish_target="", publish_identity=None,
-                         completed_at=None, browser_expires_at=None)
+                         completed_at=None, browser_expires_at=None, cleanup_pending=False)
 
     def pause_all(self):
         with self._lock:
@@ -354,11 +411,17 @@ class DownloadManager:
     def remove_history(self, job_id):
         with self._lock:
             job = self._jobs[job_id]
-            if job.state not in {"Completed", "Failed"}:
-                raise ValueError("Only a completed or failed download can be removed from history.")
+            if job.state not in {"Completed", "Failed", "Canceled"}:
+                raise ValueError("Only a completed, failed, or canceled download can be removed from history.")
+            if job.state == "Canceled":
+                try:
+                    self._discard_stage(job)
+                except ValueError:
+                    pass
             (self.data_path / f"{job_id}.json").unlink(missing_ok=True)
             del self._jobs[job_id]
-            self._clean(job)
+            if job.state != "Canceled":
+                self._clean(job)
 
     def close(self):
         with self._lock:
@@ -471,8 +534,11 @@ class DownloadManager:
                     recent_bytes, last_tick = 0, now
 
         try:
-            if job.stage.is_symlink():
-                raise engine.TransferError("The staging directory is a symbolic link.")
+            with self._lock:
+                if self._stage_in_use(job):
+                    raise engine.TransferError("Another download uses this temporary folder. Choose a different destination.")
+            if stage_is_link(job.stage):
+                raise engine.TransferError("The staging directory is a link to another location.")
             staged, name = engine.download(job.url, job.stage, workers, stop, report, add_bytes,
                                            self._limits, method=job.method, on_fallback=fallback,
                                            on_response=received_response if job.browser_expected_size is not None else None)
@@ -484,17 +550,24 @@ class DownloadManager:
             self._clean(job)
         except Exception as error:
             with self._lock:
-                state = "Paused" if stop.is_set() or isinstance(error, engine.Paused) else "Failed"
-                message = self._error_message(error) if state == "Failed" else ""
-                try:
-                    self._update(job_id, state=state, error=message, speed=0,
-                                 elapsed_seconds=previous_elapsed + monotonic() - started)
-                except OSError:
-                    current = self._jobs[job_id]
-                    current.state, current.speed = "Failed", 0
-                    current.error = "Could not save the download history."
+                current = self._jobs[job_id]
+                if current.state != "Canceling":
+                    state = "Paused" if stop.is_set() or isinstance(error, engine.Paused) else "Failed"
+                    message = self._error_message(error) if state == "Failed" else ""
+                    try:
+                        self._update(job_id, state=state, error=message, speed=0,
+                                     elapsed_seconds=previous_elapsed + monotonic() - started)
+                    except OSError:
+                        current.state, current.speed = "Failed", 0
+                        current.error = "Could not save the download history."
         finally:
             with self._lock:
+                current = self._jobs.get(job_id)
+                if current is not None and current.state == "Canceling":
+                    try:
+                        self._finish_cancellation(current)
+                    except OSError:
+                        current.error = "Could not save the canceled state. Reopen StreamDock to finish cancellation."
                 self._active.pop(job_id)
                 self._last_progress.pop(job_id, None)
                 if self._closing and not self._active:
@@ -534,12 +607,12 @@ class DownloadManager:
         return bool(job.publish_target and job.publish_identity
                     and job.publish_identity == _identity(Path(job.publish_target)))
 
-    @staticmethod
-    def _clean(job):
-        try:
-            remove_stage(job.stage)
-        except OSError:
-            pass
+    def _clean(self, job):
+        with self._lock:
+            try:
+                self._discard_stage(job)
+            except (OSError, ValueError):
+                pass
 
     @staticmethod
     def _error_message(error):

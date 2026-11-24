@@ -23,7 +23,7 @@ def state(manager):
     return {
         "jobs": [{**{key: value for key, value in asdict(job).items()
                       if key not in {"url", "name_override", "publish_target", "publish_identity",
-                                     "browser_expected_size", "browser_expected_mime", "browser_expires_at", "response_mime"}},
+                                     "browser_expected_size", "browser_expected_mime", "browser_expires_at", "response_mime", "cleanup_pending"}},
                   "eta_seconds": job.eta_seconds}
                  for job in jobs],
         "settings": asdict(manager.settings),
@@ -44,10 +44,14 @@ def dispatch(manager, request):
     if action == "add_batch":
         return manager.add_batch(request["urls"], request["folder"], request["method"], request.get("scheduled_at"),
                                  request.get("automatic_folders", False))
+    if action == "source_url":
+        return manager.source_url(request["id"])
     if action == "pause":
         manager.pause(request["id"])
     elif action == "resume":
         manager.resume(request["id"])
+    elif action == "cancel":
+        manager.cancel(request["id"])
     elif action == "pause_all":
         manager.pause_all()
     elif action == "resume_all":

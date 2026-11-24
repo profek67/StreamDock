@@ -41,6 +41,12 @@ stateDiagram-v2
     Pausing --> Paused
     Downloading --> Completed
     Downloading --> Failed
+    Queued --> Canceling
+    Downloading --> Canceling
+    Paused --> Canceling
+    Pausing --> Canceling
+    Canceling --> Canceled
+    Canceled --> Queued
     Failed --> Queued
     Paused --> Queued
 ```

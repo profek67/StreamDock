@@ -145,7 +145,7 @@ internal sealed class Workspace
     private readonly Queue<double> samples = new Queue<double>();
     private readonly DispatcherTimer timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(350) };
     private readonly Button add, batch, settings, action, folder, queue;
-    private readonly MenuItem pauseAll, resumeAll, moveToTop, removeHistory, verify;
+    private readonly MenuItem pauseAll, resumeAll, moveToTop, cancelTransfer, copyLink, removeHistory, verify;
     private readonly TextBox search;
     private readonly TransferInspector inspector;
     private readonly TrayIcon tray;
@@ -156,10 +156,12 @@ internal sealed class Workspace
     private string destination = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads");
     private Window dialog;
     private SettingsSheet openSettings;
+    private DateTime linkCopiedUntil;
     private bool polling, updating, closing, decidingClose, allowClose, busy, disconnected, exitRequested;
 
     public Workspace(Backend backend, string dataDirectory = null)
     {
+        Motion.Register();
         this.backend = backend;
         Window = Views.Load<Window>("Dashboard");
         grid = Window.Find<DataGrid>("TransferGrid");
@@ -178,15 +180,22 @@ internal sealed class Workspace
         resumeAll = AddMenuItem(menu, "Resume all", async () => await RunQueueOperation("resume_all"));
         menu.Items.Add(new Separator());
         moveToTop = AddMenuItem(menu, "Move selected to top", async () => await RunSelected("prioritize"));
+        cancelTransfer = AddMenuItem(menu, "Cancel download…", CancelSelected);
+        copyLink = AddMenuItem(menu, "Copy download link", CopySelectedLink);
         removeHistory = AddMenuItem(menu, "Remove from history…", RemoveSelectedHistory);
         verify = AddMenuItem(menu, "Verify file…", VerifySelected);
         queue.ContextMenu = menu;
         queue.Click += delegate { UpdateQueueMenu(); menu.IsOpen = true; };
 
-        foreach (string name in new[] { "AllNav", "ActiveNav", "PausedNav", "CompletedNav", "FailedNav" })
+        foreach (string name in new[] { "AllNav", "ActiveNav", "PausedNav", "CompletedNav", "FailedNav", "CanceledNav" })
         {
             var tab = Window.Find<RadioButton>(name);
-            tab.Checked += delegate { filter = (string)tab.Tag; UpdateRows(true); };
+            tab.Checked += delegate
+            {
+                filter = (string)tab.Tag;
+                UpdateRows(true);
+                Motion.Reveal(grid);
+            };
         }
         search.TextChanged += delegate { UpdateRows(true); };
         grid.SelectionChanged += delegate { if (!updating) UpdateInspector(); };
@@ -295,8 +304,7 @@ internal sealed class Workspace
 
     private bool Includes(Transfer job)
     {
-        bool matchesState = filter == "All" || (filter == "In progress"
-            ? job.state == "Queued" || job.state == "Downloading" || job.state == "Pausing" : job.state == filter);
+        bool matchesState = filter == "All" || (filter == "In progress" ? job.IsInProgress : job.state == filter);
         return matchesState && job.filename.IndexOf(search.Text.Trim(), StringComparison.OrdinalIgnoreCase) >= 0;
     }
 
@@ -311,7 +319,7 @@ internal sealed class Workspace
         var wanted = new List<TransferRow>();
         var ids = new HashSet<string>();
         var ordered = snapshot.jobs.Reverse()
-            .OrderBy(job => job.state == "Downloading" || job.state == "Pausing" ? 0 : job.state == "Queued" ? 1 : 2)
+            .OrderBy(job => job.state == "Downloading" || job.IsStopping ? 0 : job.state == "Queued" ? 1 : 2)
             .ThenByDescending(job => job.state == "Queued" ? job.priority : 0)
             .ThenBy(job => job.state == "Queued" ? job.queue_order : 0);
         foreach (Transfer job in ordered)
@@ -351,7 +359,8 @@ internal sealed class Workspace
         Window.Find<StackPanel>("EmptyList").Visibility = wanted.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         Text("EmptyTitle", emptyQueue ? "No downloads yet" : "No matching downloads");
         Text("EmptyHint", emptyQueue ? "Add a link to start a download." : "Try another filter or search.");
-        Text("Footer", wanted.Count + (wanted.Count == 1 ? " download shown" : " downloads shown")
+        Text("Footer", DateTime.UtcNow < linkCopiedUntil ? "Download link copied." :
+            wanted.Count + (wanted.Count == 1 ? " download shown" : " downloads shown")
             + (snapshot.load_warnings == 0 ? "" : "  ·  " + snapshot.load_warnings + " saved records could not be fully restored"));
         UpdateInspector();
     }
@@ -379,7 +388,9 @@ internal sealed class Workspace
         resumeAll.IsEnabled = enabled && snapshot.jobs.Any(item => item.state == "Paused")
             && !snapshot.jobs.Any(item => item.state == "Pausing");
         moveToTop.IsEnabled = enabled && job != null && job.state == "Queued";
-        removeHistory.IsEnabled = enabled && job != null && (job.state == "Completed" || job.state == "Failed");
+        cancelTransfer.IsEnabled = enabled && job != null && job.CanCancel;
+        copyLink.IsEnabled = enabled && job != null;
+        removeHistory.IsEnabled = enabled && job != null && (job.state == "Completed" || job.state == "Failed" || job.state == "Canceled");
         verify.IsEnabled = enabled && job != null && job.state == "Completed" && !String.IsNullOrEmpty(job.final_path);
     }
 
@@ -435,6 +446,30 @@ internal sealed class Workspace
         if (confirmation == MessageBoxResult.Yes) await RunQueueOperation("remove_history", job.id);
     }
 
+    private async void CancelSelected()
+    {
+        Transfer job = Selected;
+        if (job == null || !job.CanCancel) return;
+        var confirmation = MessageBox.Show(Window, "Cancel this download? Saved progress will be cleared.",
+            "Cancel download", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No);
+        if (confirmation == MessageBoxResult.Yes) await RunQueueOperation("cancel", job.id);
+    }
+
+    private async void CopySelectedLink()
+    {
+        Transfer job = Selected;
+        if (job == null || closing || busy || disconnected) return;
+        try
+        {
+            string link = await backend.Request<string>(new { action = "source_url", id = job.id });
+            if (closing) return;
+            Clipboard.SetText(link);
+            linkCopiedUntil = DateTime.UtcNow.AddSeconds(3);
+            Text("Footer", "Download link copied.");
+        }
+        catch (Exception error) { if (!closing) Error(error); }
+    }
+
     private void VerifySelected()
     {
         if (closing || dialog != null || !verify.IsEnabled) return;
@@ -467,8 +502,9 @@ internal sealed class Workspace
         Transfer job = Selected;
         if (job == null || closing || busy || disconnected) return;
         if (job.state == "Completed") { OpenSelected(true); return; }
-        if (job.state == "Pausing") return;
-        await RunQueueOperation(job.state == "Paused" || job.state == "Failed" ? "resume" : "pause", job.id);
+        if (job.IsStopping) return;
+        bool restart = job.state == "Paused" || job.state == "Failed" || job.state == "Canceled";
+        await RunQueueOperation(restart ? "resume" : "pause", job.id);
     }
 
     private async Task RunSelected(string request)
@@ -508,7 +544,7 @@ internal sealed class Workspace
             try
             {
                 DashboardState latest = await backend.Request<DashboardState>(new { action = "snapshot" });
-                if (!exitRequested && latest.jobs.Any(job => job.state == "Queued" || job.state == "Downloading" || job.state == "Pausing")
+                if (!exitRequested && latest.jobs.Any(job => job.IsInProgress)
                     && tray.Show())
                 {
                     Post(Window.Hide);

@@ -1,6 +1,7 @@
 import json
 import os
 import re
+import stat
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from urllib.parse import unquote, urlsplit
@@ -61,8 +62,17 @@ def validate_url(url: str) -> str:
     raise ValueError("Enter a valid HTTP or HTTPS download link.")
 
 
+def stage_is_link(stage: Path):
+    try:
+        info = stage.lstat()
+    except FileNotFoundError:
+        return False
+    mount_point = getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", None)
+    return stat.S_ISLNK(info.st_mode) or (mount_point is not None and getattr(info, "st_reparse_tag", 0) == mount_point)
+
+
 def remove_stage(stage: Path):
-    if not stage.is_dir() or stage.is_symlink():
+    if stage_is_link(stage) or not stage.is_dir():
         return
     for path in stage.iterdir():
         if (path.name in {"layout.json", "layout.tmp", "stream.json", "stream.tmp", "assembled.part"}

@@ -27,6 +27,9 @@
                     <RadioButton x:Name="FailedNav" Style="{StaticResource Nav}" GroupName="Downloads" Tag="Failed" AutomationProperties.Name="Failed">
                         <StackPanel Orientation="Horizontal"><TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE783;" Width="22"/><TextBlock Text="Failed"/></StackPanel>
                     </RadioButton>
+                    <RadioButton x:Name="CanceledNav" Style="{StaticResource Nav}" GroupName="Downloads" Tag="Canceled" AutomationProperties.Name="Canceled">
+                        <StackPanel Orientation="Horizontal"><TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE711;" Width="22"/><TextBlock Text="Canceled"/></StackPanel>
+                    </RadioButton>
                 </StackPanel>
                 <Button x:Name="SettingsButton" DockPanel.Dock="Bottom" Background="{StaticResource SidebarHover}" BorderBrush="{StaticResource SidebarLine}" Foreground="{StaticResource OnAccent}"
                         HorizontalContentAlignment="Left" IsEnabled="False" AutomationProperties.Name="Settings">

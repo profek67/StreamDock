@@ -47,6 +47,9 @@ internal sealed class Transfer
         }
     }
     public string DisplayState { get { return state == "Queued" && scheduled_at.HasValue ? "Scheduled" : state; } }
+    public bool IsStopping { get { return state == "Pausing" || state == "Canceling"; } }
+    public bool IsInProgress { get { return state == "Queued" || state == "Downloading" || IsStopping; } }
+    public bool CanCancel { get { return state == "Queued" || state == "Downloading" || state == "Pausing" || state == "Paused"; } }
     public bool FallsBack { get { return method == "segmented" && mode == "Single stream"; } }
 }
 

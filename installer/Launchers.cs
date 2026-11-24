@@ -138,7 +138,7 @@ internal static class BrowserHost
                 if (Text(job, "id") != id || Text(job, "url") != link)
                     return "The confirmed desktop link differs from this download.";
                 string state = Text(job, "state");
-                if (state == "Failed" || state == "Paused" || state == "Pausing")
+                if (state == "Failed" || state == "Paused" || state == "Pausing" || state == "Canceled" || state == "Canceling")
                     return "The desktop transfer stopped.";
                 if (state == "Completed" || (state == "Downloading" && HasReceivedBytes(job, id)))
                 {
