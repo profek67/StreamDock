@@ -4,14 +4,23 @@ from argparse import ArgumentParser
 from dataclasses import asdict
 from pathlib import Path
 from time import sleep
+from urllib.parse import urlsplit
 from uuid import UUID
 import json
 import sys
 
 from .browser import BrowserLink, claim_link, next_link
 from .files import validate_url
+from .folders import category_for
 from .limits import Settings
 from .manager import AlreadyRunning, DownloadManager
+
+
+def source_host(url):
+    try:
+        return urlsplit(url).hostname if isinstance(url, str) else None
+    except ValueError:
+        return None
 
 
 def state(manager):
@@ -24,7 +33,9 @@ def state(manager):
         "jobs": [{**{key: value for key, value in asdict(job).items()
                       if key not in {"url", "name_override", "publish_target", "publish_identity",
                                      "browser_expected_size", "browser_expected_mime", "browser_expires_at", "response_mime", "cleanup_pending"}},
-                  "eta_seconds": job.eta_seconds}
+                  "eta_seconds": job.eta_seconds,
+                  "source_host": source_host(job.url),
+                  "category": category_for(job.filename or "")}
                  for job in jobs],
         "settings": asdict(manager.settings),
         "connections": manager.connections(),

@@ -11,6 +11,8 @@ internal sealed class Transfer
 {
     public string id { get; set; }
     public string filename { get; set; }
+    public string source_host { get; set; }
+    public string category { get; set; }
     public string folder { get; set; }
     public string state { get; set; }
     public string method { get; set; }

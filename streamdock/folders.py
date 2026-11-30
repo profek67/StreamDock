@@ -25,6 +25,10 @@ def validated_folders(folders):
     return validated
 
 
-def folder_for(filename, folders):
+def category_for(filename):
     suffix = Path(filename).suffix.lower()
-    return next((folder for category, folder in folders.items() if suffix in EXTENSIONS[category]), None)
+    return next((category for category, extensions in EXTENSIONS.items() if suffix in extensions), "other")
+
+
+def folder_for(filename, folders):
+    return folders.get(category_for(filename))

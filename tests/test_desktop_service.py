@@ -63,6 +63,20 @@ class DesktopServiceTests(unittest.TestCase):
             finally:
                 manager.close()
 
+    def test_snapshot_exposes_file_type_and_host_without_the_source_url(self):
+        with TemporaryDirectory() as folder:
+            manager = DownloadManager(Path(folder) / "history")
+            try:
+                url = "https://files.example.com/build.ZIP?token=private"
+                manager.add(url, folder, method="normal", scheduled_at=time() + 1000)
+                [job] = dispatch(manager, {"action": "snapshot"})["jobs"]
+                self.assertEqual(job["category"], "archives")
+                self.assertEqual(job["source_host"], "files.example.com")
+                self.assertNotIn("url", job)
+                self.assertNotIn("token=private", json.dumps(job))
+            finally:
+                manager.close()
+
     def test_interrupted_browser_claim_is_recovered_once(self):
         with TemporaryDirectory() as folder:
             manager = DownloadManager(Path(folder) / "history")

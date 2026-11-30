@@ -18,18 +18,19 @@ internal sealed class ScheduleField
 
     public ScheduleField(Panel fields, bool allowed = true)
     {
-        later = new CheckBox { Content = "Schedule for later", Margin = new Thickness(0, 12, 0, 4) };
+        later = new CheckBox { Content = "Schedule for later", Margin = new Thickness(0, 14, 0, 0) };
         if (!allowed) return;
         fields.Children.Add(later);
-        var options = new StackPanel { Orientation = Orientation.Horizontal, Visibility = Visibility.Collapsed };
+        var options = new WrapPanel { Margin = new Thickness(0, 8, 0, 0), Visibility = Visibility.Collapsed };
         DateTime start = DateTime.Now.AddHours(1);
-        date = new DatePicker { SelectedDate = start.Date, VerticalAlignment = VerticalAlignment.Center };
+        date = new DatePicker { SelectedDate = start.Date, Width = 150, MinHeight = 32, VerticalAlignment = VerticalAlignment.Center };
         AutomationProperties.SetName(date, "Start date");
         options.Children.Add(date);
         time = new TextBox { Text = start.ToString("HH:mm", CultureInfo.InvariantCulture), Width = 72, Margin = new Thickness(8, 0, 0, 0) };
         AutomationProperties.SetName(time, "Start time (24-hour clock)");
         options.Children.Add(time);
-        options.Children.Add(new TextBlock { Text = "Local time (24-hour)", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 0, 0) });
+        options.Children.Add(new TextBlock { Text = "Local time (24-hour)", Style = (Style)fields.FindResource("Hint"),
+            VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 0, 0) });
         fields.Children.Add(options);
         later.Checked += delegate { options.Visibility = Visibility.Visible; };
         later.Unchecked += delegate { options.Visibility = Visibility.Collapsed; };
@@ -74,25 +75,30 @@ internal sealed class BatchSheet : Sheet
         this.backend = backend;
         urls = Input("", "Download links");
         urls.AcceptsReturn = true;
-        urls.Height = 86;
+        urls.Height = 82;
         urls.TextWrapping = TextWrapping.NoWrap;
         urls.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
+        urls.HorizontalScrollBarVisibility = ScrollBarVisibility.Auto;
         urls.VerticalContentAlignment = VerticalAlignment.Top;
         Caption("Download links, one per line", urls);
         Fields.Children.Add(urls);
         folder = FolderField(destination);
         automaticFolders = FolderRulesField(folder, folderRules);
+        Section();
         selectedMethod = MethodField();
         schedule = new ScheduleField(Fields);
 
-        summary = new TextBlock { Text = "Preview to check links for duplicates.", TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 8, 0, 4) };
+        Section();
+        summary = new TextBlock { Text = "Preview to check links for duplicates.", TextWrapping = TextWrapping.Wrap,
+            Style = (Style)Window.FindResource("Hint"), Margin = new Thickness(0, 10, 0, 0) };
         Fields.Children.Add(summary);
-        results = new ListBox { DisplayMemberPath = "Description", MaxHeight = 100, Visibility = Visibility.Collapsed };
+        results = new ListBox { DisplayMemberPath = "Description", MaxHeight = 100, Visibility = Visibility.Collapsed,
+            Margin = new Thickness(0, 6, 0, 0), BorderBrush = (Brush)Window.FindResource("Line") };
         AutomationProperties.SetName(results, "Batch preview results");
         Fields.Children.Add(results);
-        preview = new Button { Content = "Preview links", HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 6, 0, 0) };
+        preview = new Button { Content = "Preview links" };
         preview.Click += async delegate { await Preview(); };
-        Fields.Children.Add(preview);
+        Window.Find<StackPanel>("SecondaryActions").Children.Add(preview);
         submit = Window.Find<Button>("SubmitButton");
         submit.IsEnabled = false;
         urls.TextChanged += delegate { ResetPreview(); };
@@ -143,6 +149,7 @@ internal sealed class BatchSheet : Sheet
             + (failed == 0 ? "" : " · " + failed + " could not queue");
         results.ItemsSource = items;
         results.Visibility = items.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        if (items.Length > 0) results.BringIntoView();
     }
 
     protected override async Task Save()
@@ -194,14 +201,17 @@ internal sealed class VerificationSheet : Sheet
     public VerificationSheet(Window owner, Transfer job) : base(owner, "Verify file", "Check SHA-256")
     {
         this.job = job;
-        Fields.Children.Add(new TextBlock { Text = job.filename, TextWrapping = TextWrapping.Wrap });
+        Caption("File to verify");
+        Fields.Children.Add(new TextBlock { Text = job.filename, TextWrapping = TextWrapping.Wrap,
+            Foreground = (Brush)Window.FindResource("Muted") });
         checksum = Input("", "Expected SHA-256 checksum");
         Caption("Expected SHA-256 checksum", checksum);
         Fields.Children.Add(checksum);
-        result = new TextBlock { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 10, 0, 0) };
+        result = new TextBlock { TextWrapping = TextWrapping.Wrap, FontWeight = FontWeights.SemiBold,
+            Margin = new Thickness(0, 8, 0, 0), Visibility = Visibility.Collapsed };
         Fields.Children.Add(result);
         Window.Find<Button>("CancelButton").Content = "Close";
-        checksum.TextChanged += delegate { result.Text = ""; };
+        checksum.TextChanged += delegate { result.Visibility = Visibility.Collapsed; };
         Window.Loaded += delegate { checksum.Focus(); };
     }
 
@@ -211,6 +221,7 @@ internal sealed class VerificationSheet : Sheet
         var ink = (Brush)Window.FindResource("Ink");
         checksum.IsEnabled = false;
         result.Text = "Checking the file…";
+        result.Visibility = Visibility.Visible;
         result.Foreground = ink;
         try
         {
@@ -220,7 +231,7 @@ internal sealed class VerificationSheet : Sheet
         }
         catch
         {
-            result.Text = "";
+            result.Visibility = Visibility.Collapsed;
             throw;
         }
         finally { checksum.IsEnabled = true; }

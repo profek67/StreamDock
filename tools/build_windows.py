@@ -4,7 +4,7 @@ import json
 import os
 from io import BytesIO
 from pathlib import Path
-from shutil import copyfile
+from shutil import copyfile, which
 from subprocess import run
 from tempfile import TemporaryDirectory
 from urllib.request import urlopen
@@ -20,6 +20,8 @@ ICON = DESKTOP / "Assets" / "StreamDock.ico"
 PYTHON_VERSION = "3.14.9"
 PYTHON_ARCHIVE = f"python-{PYTHON_VERSION}-embed-amd64.zip"
 PYTHON_SHA256 = "3c01d7cfc666f746a6f064f60fb2156ab0ec464d3d738ab796371a46a9bb24a2"
+WEBVIEW_VERSION = "1.0.4370.26"
+WEBVIEW_SHA256 = "1c0dacac84b70109b3fd42f90c53a0ba942abc3a87590d7a4e0ccd86e4a06cf4"
 
 
 def get_runtime_archive(dist):
@@ -63,6 +65,40 @@ def publish_executable(compiled, destination):
         pending.unlink(missing_ok=True)
 
 
+def build_frontend(dist):
+    ui = ROOT / "ui"
+    npm = which("npm.cmd")
+    if not npm:
+        raise SystemExit("Node.js with npm is required to build the StreamDock interface.")
+    if not (ui / "node_modules" / "vite" / "package.json").is_file():
+        run([npm, "ci"], cwd=ui, check=True)
+    run([npm, "run", "build"], cwd=ui, check=True)
+
+    name = f"microsoft.web.webview2.{WEBVIEW_VERSION}.nupkg"
+    cache = dist / name
+    package = cache.read_bytes() if cache.is_file() else b""
+    if hashlib.sha256(package).hexdigest() != WEBVIEW_SHA256:
+        url = f"https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/{WEBVIEW_VERSION}/{name}"
+        with urlopen(url, timeout=60) as response:
+            package = response.read()
+        if hashlib.sha256(package).hexdigest() != WEBVIEW_SHA256:
+            raise ValueError("The WebView2 SDK checksum did not match.")
+        cache.write_bytes(package)
+
+    sdk = DESKTOP / "webview2"
+    files = {name: f"lib/net462/{name}" for name in ("Microsoft.Web.WebView2.Core.dll", "Microsoft.Web.WebView2.Wpf.dll")}
+    files.update({f"{arch}/WebView2Loader.dll": f"runtimes/win-{arch}/native/WebView2Loader.dll" for arch in ("x64", "x86")})
+    files.update({name: name for name in ("LICENSE.txt", "NOTICE.txt")})
+    with ZipFile(BytesIO(package)) as archive:
+        for destination, source in files.items():
+            target = sdk / destination
+            target.parent.mkdir(parents=True, exist_ok=True)
+            content = archive.read(source)
+            if not target.is_file() or target.read_bytes() != content:
+                target.write_bytes(content)
+    return sdk
+
+
 def main():
     framework = Path(os.environ["WINDIR"]) / "Microsoft.NET/Framework64/v4.0.30319"
     compiler = framework / "csc.exe"
@@ -83,6 +119,7 @@ def main():
     dist = ROOT / "dist"
     dist.mkdir(exist_ok=True)
     runtime_data = get_runtime_archive(dist)
+    sdk = build_frontend(dist)
     with TemporaryDirectory(dir=dist) as work:
         build = Path(work)
         identity = build / "BrowserIdentity.cs"
@@ -95,6 +132,7 @@ def main():
         )
         app = [str(compiler), "/nologo", "/optimize+", "/target:winexe", "/main:Program",
                "/r:System.Web.Extensions.dll", "/r:Microsoft.CSharp.dll", *wpf_references,
+               f"/r:{sdk / 'Microsoft.Web.WebView2.Core.dll'}", f"/r:{sdk / 'Microsoft.Web.WebView2.Wpf.dll'}",
                f"/win32icon:{ICON}", f"/resource:{ICON},StreamDock.Icon"]
         views = [f"/resource:{view},StreamDock.Views.{view.name}" for view in sorted((DESKTOP / "Views").glob("*.xaml"))]
         desktop_sources = list(map(str, sorted(DESKTOP.glob("*.cs"))))
@@ -107,6 +145,8 @@ def main():
         payload = build / "payload.zip"
         with ZipFile(payload, "w", compression=ZIP_DEFLATED) as archive:
             files = [ROOT / "README.md", ROOT / "docs/architecture.md", *sorted((ROOT / "streamdock").glob("*.py"))]
+            files.extend(file for file in sorted(sdk.rglob("*")) if file.is_file())
+            files.extend(file for file in sorted((ROOT / "ui/dist").rglob("*")) if file.is_file())
             files.extend(file for file in sorted((ROOT / "browser").iterdir())
                          if file.is_file() and file.suffix in {".js", ".json", ".html", ".css", ".png"})
             for file in files:

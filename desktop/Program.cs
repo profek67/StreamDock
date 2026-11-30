@@ -1,5 +1,8 @@
 using System;
 using System.IO;
+using System.Reflection;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Media.Imaging;
 
@@ -34,14 +37,14 @@ internal static class Program
                 try { backend.Connect().GetAwaiter().GetResult(); }
                 catch (BackendException error)
                 {
-                    if (error.Code == "already_running" && (handoff || TrayIcon.ActivateExisting(data))) return 0;
+                    if (error.Code == "already_running")
+                    {
+                        bool activated = TrayIcon.ActivateExisting(data);
+                        if (handoff || activated) return 0;
+                    }
                     throw;
                 }
-                var app = new Application();
-                using (Stream icon = typeof(Program).Assembly.GetManifestResourceStream("StreamDock.Icon"))
-                    app.Resources.Add("StreamDockIcon", BitmapFrame.Create(icon, BitmapCreateOptions.None, BitmapCacheOption.OnLoad));
-                app.Resources.MergedDictionaries.Add(Views.Load<ResourceDictionary>("Theme"));
-                return app.Run(new Workspace(backend, data).Window);
+                return RunFrontend(backend, root, data);
             }
         }
         catch (Exception error)
@@ -49,6 +52,33 @@ internal static class Program
             MessageBox.Show(error.Message, "StreamDock", MessageBoxButton.OK, MessageBoxImage.Error);
             return 1;
         }
+    }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern IntPtr LoadLibrary(string fileName);
+
+    private static int RunFrontend(Backend backend, string root, string data)
+    {
+        string library = Path.Combine(root, "desktop", "webview2");
+        string loader = Path.Combine(library, Environment.Is64BitProcess ? "x64" : "x86", "WebView2Loader.dll");
+        if (LoadLibrary(loader) == IntPtr.Zero)
+            throw new InvalidOperationException("StreamDock’s WebView2 files are missing or incompatible. Rebuild or reinstall StreamDock.");
+        AppDomain.CurrentDomain.AssemblyResolve += delegate(object sender, ResolveEventArgs args)
+        {
+            string name = new AssemblyName(args.Name).Name;
+            if (name != "Microsoft.Web.WebView2.Core" && name != "Microsoft.Web.WebView2.Wpf") return null;
+            return Assembly.LoadFrom(Path.Combine(library, name + ".dll"));
+        };
+        return RunWindow(backend, root, data);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int RunWindow(Backend backend, string root, string data)
+    {
+        var app = new Application();
+        using (Stream icon = typeof(Program).Assembly.GetManifestResourceStream("StreamDock.Icon"))
+            app.Resources.Add("StreamDockIcon", BitmapFrame.Create(icon, BitmapCreateOptions.None, BitmapCacheOption.OnLoad));
+        return app.Run(new WebWorkspace(backend, root, data).Window);
     }
 
 #if PORTABLE

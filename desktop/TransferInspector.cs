@@ -29,7 +29,8 @@ internal sealed class TransferInspector
     private const int PageSize = 4;
     private readonly Window window;
     private readonly ScrollViewer body;
-    private readonly StackPanel actions, parts, paging;
+    private readonly Border panel;
+    private readonly StackPanel parts, paging;
     private readonly ItemsControl list;
     private readonly Button action, folder, previous, next;
     private readonly ProgressBar progress;
@@ -43,7 +44,7 @@ internal sealed class TransferInspector
     {
         this.window = window;
         body = window.Find<ScrollViewer>("DetailBody");
-        actions = window.Find<StackPanel>("DetailActions");
+        panel = window.Find<Border>("InspectorPanel");
         parts = window.Find<StackPanel>("PartsPanel");
         paging = window.Find<StackPanel>("PartPaging");
         list = window.Find<ItemsControl>("PartList");
@@ -57,14 +58,31 @@ internal sealed class TransferInspector
         next.Click += delegate { page++; manuallyPaged = true; ShowParts(); };
     }
 
-    public void Update(Transfer job, bool allowActions)
+    internal static string ActionLabel(Transfer job)
+    {
+        switch (job.state)
+        {
+            case "Completed": return "Open file";
+            case "Failed": return "Retry";
+            case "Canceled": return "Restart";
+            case "Paused": return "Resume";
+            case "Pausing": return "Pausing…";
+            case "Canceling": return "Canceling…";
+            default: return "Pause";
+        }
+    }
+
+    public void Update(Transfer job, bool allowActions, bool shown)
     {
         bool changed = job == null || selected == null || selected.id != job.id;
         int oldParts = selected == null || selected.parts == null ? 0 : selected.parts.Length;
         selected = job;
-        body.Visibility = actions.Visibility = job == null ? Visibility.Collapsed : Visibility.Visible;
-        window.Find<TextBlock>("NoSelection").Visibility = job == null ? Visibility.Visible : Visibility.Collapsed;
-        if (job == null) return;
+        panel.Visibility = shown ? Visibility.Visible : Visibility.Collapsed;
+        if (!shown)
+        {
+            selected = null;
+            return;
+        }
 
         if (changed)
         {
@@ -76,12 +94,16 @@ internal sealed class TransferInspector
         title.Text = job.filename;
         title.ToolTip = job.filename;
         SetText("DetailStatus", job.DisplayState + "  ·  " + job.MethodLabel);
+        TextBlock location = window.Find<TextBlock>("DetailLocation");
+        location.Text = job.folder;
+        location.ToolTip = job.folder;
         string amount = Readout.Bytes(job.downloaded) + (job.total.HasValue ? " of " + Readout.Bytes(job.total.Value) : "");
         string percent = job.total.HasValue || job.state == "Completed" ? (int)(job.Progress * 100) + "%" : "";
         SetText("DetailBytes", amount + (percent.Length > 0 ? "  ·  " + percent : ""));
         Motion.SetProgress(progress, job.id, job.Progress);
         AutomationProperties.SetName(progress, percent.Length > 0 ? "Transfer progress " + percent : "Transfer progress");
         var notes = new System.Collections.Generic.List<string>();
+        if (job.state == "Downloading" && job.speed > 0) notes.Add(Readout.Bytes(job.speed) + "/s");
         if (job.scheduled_at.HasValue)
             notes.Add("Scheduled for " + Readout.LocalDate(job.scheduled_at.Value).ToString("dd MMM yyyy, HH:mm"));
         if (job.eta_seconds.HasValue) notes.Add("Time remaining  " + Readout.Remaining(job.eta_seconds.Value));
@@ -108,11 +130,11 @@ internal sealed class TransferInspector
         }
         SetText("DetailNote", String.Join(Environment.NewLine, notes));
         window.Find<TextBlock>("DetailNote").Visibility = notes.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
-        action.Content = job.state == "Completed" ? "Open file" : job.state == "Failed" ? "Retry" :
-            job.state == "Canceled" ? "Restart" : job.state == "Paused" ? "Resume" : "Pause";
+        action.Content = ActionLabel(job);
         action.IsEnabled = allowActions && !job.IsStopping;
-        folder.IsEnabled = allowActions;
-        stages.Visibility = job.state == "Canceled" ? Visibility.Collapsed : Visibility.Visible;
+        folder.IsEnabled = allowActions && !String.IsNullOrEmpty(job.folder);
+        stages.Visibility = job.state == "Downloading" || job.state == "Pausing" || job.state == "Completed"
+            ? Visibility.Visible : Visibility.Collapsed;
         if (stages.Visibility == Visibility.Visible) ShowStages(job);
 
         int count = job.parts == null ? 0 : job.parts.Length;

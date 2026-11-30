@@ -1,37 +1,47 @@
 <ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
                     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
-    <SolidColorBrush x:Key="Canvas" Color="#F0EEE7"/>
-    <SolidColorBrush x:Key="Paper" Color="#FAF9F4"/>
-    <SolidColorBrush x:Key="Ink" Color="#29352F"/>
-    <SolidColorBrush x:Key="Muted" Color="#586257"/>
-    <SolidColorBrush x:Key="Line" Color="#DBDED4"/>
-    <SolidColorBrush x:Key="FieldLine" Color="#899387"/>
-    <SolidColorBrush x:Key="Soft" Color="#EAECE3"/>
-    <SolidColorBrush x:Key="ProgressTrack" Color="#D8DFD4"/>
-    <SolidColorBrush x:Key="Accent" Color="#486755"/>
-    <SolidColorBrush x:Key="AccentTint" Color="#E3EBE0"/>
-    <SolidColorBrush x:Key="OnAccent" Color="#FAF9F3"/>
-    <SolidColorBrush x:Key="ButtonHover" Color="#10486755"/>
-    <SolidColorBrush x:Key="ButtonPressed" Color="#22304235"/>
-    <SolidColorBrush x:Key="Focus" Color="#547661"/>
-    <SolidColorBrush x:Key="Sidebar" Color="#2C3B33"/>
-    <SolidColorBrush x:Key="SidebarHover" Color="#39493F"/>
-    <SolidColorBrush x:Key="SidebarSelected" Color="#44594B"/>
-    <SolidColorBrush x:Key="SidebarLine" Color="#63756A"/>
-    <SolidColorBrush x:Key="NavText" Color="#DCE5DA"/>
-    <SolidColorBrush x:Key="SidebarMuted" Color="#B8C7B8"/>
-    <SolidColorBrush x:Key="BrandTile" Color="#B8C8B3"/>
-    <SolidColorBrush x:Key="RateSurface" Color="#DEE7DC"/>
-    <SolidColorBrush x:Key="RateLine" Color="#54745F"/>
-    <SolidColorBrush x:Key="RateFill" Color="#2B54745F"/>
-    <SolidColorBrush x:Key="HeaderSurface" Color="#F2F2EA"/>
-    <SolidColorBrush x:Key="RowHover" Color="#EEF1E8"/>
-    <SolidColorBrush x:Key="StateNeutral" Color="#EBEBE2"/>
-    <SolidColorBrush x:Key="StateDownloading" Color="#DCE8EB"/>
-    <SolidColorBrush x:Key="StateCompleted" Color="#DCEADB"/>
-    <SolidColorBrush x:Key="StateFailed" Color="#F1E1DE"/>
-    <SolidColorBrush x:Key="StatePaused" Color="#EFE5D2"/>
-    <SolidColorBrush x:Key="Danger" Color="#8F433E"/>
+    <SolidColorBrush x:Key="Canvas" Color="#F3F3ED"/>
+    <SolidColorBrush x:Key="Paper" Color="#FFFEFA"/>
+    <SolidColorBrush x:Key="Ink" Color="#172E2B"/>
+    <SolidColorBrush x:Key="Muted" Color="#4C625D"/>
+    <SolidColorBrush x:Key="Line" Color="#DCE3DB"/>
+    <SolidColorBrush x:Key="FieldLine" Color="#889D93"/>
+    <SolidColorBrush x:Key="Soft" Color="#EEF2EB"/>
+    <SolidColorBrush x:Key="ProgressTrack" Color="#DBE7DF"/>
+    <SolidColorBrush x:Key="Accent" Color="#006957"/>
+    <SolidColorBrush x:Key="AccentTint" Color="#DDF0E6"/>
+    <SolidColorBrush x:Key="OnAccent" Color="#FFFFFF"/>
+    <SolidColorBrush x:Key="Focus" Color="#006451"/>
+    <SolidColorBrush x:Key="Sidebar" Color="#142B29"/>
+    <SolidColorBrush x:Key="SidebarHover" Color="#25413B"/>
+    <SolidColorBrush x:Key="SidebarLine" Color="#436158"/>
+    <SolidColorBrush x:Key="NavText" Color="#E1EDE6"/>
+    <SolidColorBrush x:Key="SidebarMuted" Color="#B5C9C0"/>
+    <SolidColorBrush x:Key="BrandTile" Color="#9CE8BC"/>
+    <SolidColorBrush x:Key="RateLine" Color="#9CE8BC"/>
+    <SolidColorBrush x:Key="RateFill" Color="#459CE8BC"/>
+    <SolidColorBrush x:Key="HeaderSurface" Color="#F2F5EF"/>
+    <SolidColorBrush x:Key="RowHover" Color="#F1F5EF"/>
+    <SolidColorBrush x:Key="StateNeutral" Color="#E7ECE6"/>
+    <SolidColorBrush x:Key="StateDownloading" Color="#D8EDE6"/>
+    <SolidColorBrush x:Key="StateCompleted" Color="#D6F0DD"/>
+    <SolidColorBrush x:Key="StateFailed" Color="#F8E1DA"/>
+    <SolidColorBrush x:Key="StatePaused" Color="#F8E9C8"/>
+    <SolidColorBrush x:Key="Danger" Color="#9D352E"/>
+    <SolidColorBrush x:Key="SignalSurface" Color="#203D35"/>
+    <SolidColorBrush x:Key="DropTint" Color="#E6E4F4EB"/>
+    <Style x:Key="Glyph" TargetType="TextBlock">
+        <Setter Property="FontFamily" Value="Segoe MDL2 Assets"/>
+        <Setter Property="FontSize" Value="13"/>
+        <Setter Property="VerticalAlignment" Value="Center"/>
+    </Style>
+    <Style x:Key="Secondary" TargetType="Button">
+        <Setter Property="Background" Value="{StaticResource Paper}"/>
+        <Setter Property="BorderBrush" Value="{StaticResource FieldLine}"/>
+        <Setter Property="Foreground" Value="{StaticResource Ink}"/>
+        <Setter Property="Padding" Value="11,6"/>
+        <Setter Property="MinHeight" Value="33"/>
+    </Style>
     <Style TargetType="Window">
         <Setter Property="FontFamily" Value="Segoe UI"/>
         <Setter Property="FontSize" Value="13"/>
@@ -44,57 +54,18 @@
         <Setter Property="Foreground" Value="{StaticResource Muted}"/>
         <Setter Property="FontSize" Value="12"/>
     </Style>
-    <Style x:Key="Heading" TargetType="TextBlock">
-        <Setter Property="FontSize" Value="18"/>
-        <Setter Property="FontWeight" Value="SemiBold"/>
-    </Style>
     <Style x:Key="Card" TargetType="Border">
         <Setter Property="Background" Value="{StaticResource Paper}"/>
         <Setter Property="BorderBrush" Value="{StaticResource Line}"/>
         <Setter Property="BorderThickness" Value="1"/>
         <Setter Property="CornerRadius" Value="12"/>
     </Style>
-    <Style TargetType="Button">
-        <Setter Property="Background" Value="{StaticResource Paper}"/>
-        <Setter Property="Foreground" Value="{StaticResource Ink}"/>
-        <Setter Property="BorderBrush" Value="{StaticResource Line}"/>
-        <Setter Property="BorderThickness" Value="1"/>
-        <Setter Property="Padding" Value="14,8"/>
-        <Setter Property="HorizontalContentAlignment" Value="Center"/>
-        <Setter Property="VerticalContentAlignment" Value="Center"/>
+    <Style x:Key="Primary" TargetType="Button" BasedOn="{StaticResource AccentButtonStyle}">
         <Setter Property="FontWeight" Value="SemiBold"/>
-        <Setter Property="Cursor" Value="Hand"/>
-        <Setter Property="Template">
-            <Setter.Value>
-                <ControlTemplate TargetType="Button">
-                    <Grid>
-                        <Border x:Name="chrome" CornerRadius="7" Background="{TemplateBinding Background}"
-                                BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}"
-                                Padding="{TemplateBinding Padding}">
-                            <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
-                                              VerticalAlignment="{TemplateBinding VerticalContentAlignment}" RecognizesAccessKey="True"/>
-                        </Border>
-                        <Border x:Name="hover" CornerRadius="7" Background="{StaticResource ButtonHover}" Visibility="Collapsed" IsHitTestVisible="False"/>
-                        <Border x:Name="focus" CornerRadius="7" BorderBrush="{StaticResource Focus}" BorderThickness="2" Visibility="Collapsed" IsHitTestVisible="False"/>
-                    </Grid>
-                    <ControlTemplate.Triggers>
-                        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="hover" Property="Visibility" Value="Visible"/></Trigger>
-                        <Trigger Property="IsPressed" Value="True"><Setter TargetName="hover" Property="Background" Value="{StaticResource ButtonPressed}"/></Trigger>
-                        <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="focus" Property="Visibility" Value="Visible"/></Trigger>
-                        <Trigger Property="IsEnabled" Value="False"><Setter TargetName="chrome" Property="Opacity" Value="0.48"/></Trigger>
-                    </ControlTemplate.Triggers>
-                </ControlTemplate>
-            </Setter.Value>
-        </Setter>
-    </Style>
-    <Style x:Key="Primary" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
-        <Setter Property="Background" Value="{StaticResource Accent}"/>
-        <Setter Property="Foreground" Value="{StaticResource OnAccent}"/>
-        <Setter Property="BorderThickness" Value="0"/>
     </Style>
     <Style x:Key="Nav" TargetType="RadioButton">
         <Setter Property="Foreground" Value="{StaticResource NavText}"/>
-        <Setter Property="Padding" Value="10,10"/>
+        <Setter Property="Padding" Value="9,9"/>
         <Setter Property="Margin" Value="0,0,0,4"/>
         <Setter Property="Cursor" Value="Hand"/>
         <Setter Property="Template">
@@ -102,13 +73,13 @@
                 <ControlTemplate TargetType="RadioButton">
                     <Border x:Name="tab" CornerRadius="7" Background="Transparent" BorderThickness="1"
                             BorderBrush="Transparent" Padding="{TemplateBinding Padding}">
-                        <ContentPresenter VerticalAlignment="Center"/>
+                        <ContentPresenter VerticalAlignment="Center" HorizontalAlignment="Stretch"/>
                     </Border>
                     <ControlTemplate.Triggers>
                         <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="tab" Property="Background" Value="{StaticResource SidebarHover}"/></Trigger>
                         <Trigger Property="IsChecked" Value="True">
-                            <Setter TargetName="tab" Property="Background" Value="{StaticResource SidebarSelected}"/>
-                            <Setter Property="Foreground" Value="{StaticResource OnAccent}"/>
+                            <Setter TargetName="tab" Property="Background" Value="{StaticResource SidebarHover}"/>
+                            <Setter Property="Foreground" Value="{StaticResource BrandTile}"/>
                             <Setter Property="FontWeight" Value="SemiBold"/>
                         </Trigger>
                         <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="tab" Property="BorderBrush" Value="{StaticResource BrandTile}"/></Trigger>
@@ -116,14 +87,6 @@
                 </ControlTemplate>
             </Setter.Value>
         </Setter>
-    </Style>
-    <Style TargetType="TextBox">
-        <Setter Property="Background" Value="{StaticResource Paper}"/>
-        <Setter Property="Foreground" Value="{StaticResource Ink}"/>
-        <Setter Property="BorderBrush" Value="{StaticResource FieldLine}"/>
-        <Setter Property="BorderThickness" Value="1"/>
-        <Setter Property="Padding" Value="10,6"/>
-        <Setter Property="VerticalContentAlignment" Value="Center"/>
     </Style>
     <Style TargetType="ProgressBar">
         <Setter Property="Background" Value="{StaticResource ProgressTrack}"/>
@@ -165,16 +128,18 @@
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="DataGridCell">
-                    <Border Padding="{TemplateBinding Padding}" Background="Transparent">
-                        <ContentPresenter VerticalAlignment="Center"/>
+                    <Border x:Name="Cell" Padding="{TemplateBinding Padding}" Background="Transparent" BorderThickness="1" BorderBrush="Transparent">
+                        <ContentPresenter VerticalAlignment="Center" HorizontalAlignment="Stretch"/>
                     </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Cell" Property="BorderBrush" Value="{StaticResource Focus}"/></Trigger>
+                    </ControlTemplate.Triggers>
                 </ControlTemplate>
             </Setter.Value>
         </Setter>
     </Style>
     <Style TargetType="DataGridRow">
         <Setter Property="Background" Value="{StaticResource Paper}"/>
-        <Setter Property="MinHeight" Value="56"/>
         <Style.Triggers>
             <Trigger Property="IsMouseOver" Value="True"><Setter Property="Background" Value="{StaticResource RowHover}"/></Trigger>
             <Trigger Property="IsSelected" Value="True"><Setter Property="Background" Value="{StaticResource AccentTint}"/></Trigger>

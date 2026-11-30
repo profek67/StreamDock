@@ -1,0 +1,8 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:mw="clr-namespace:ModernWpf;assembly=ModernWpf"
+                    xmlns:ui="clr-namespace:ModernWpf.Controls;assembly=ModernWpf">
+    <ResourceDictionary.MergedDictionaries>
+        <mw:ThemeResources RequestedTheme="Light" AccentColor="#006957"/>
+        <ui:XamlControlsResources/>
+    </ResourceDictionary.MergedDictionaries>
+</ResourceDictionary>

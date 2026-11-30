@@ -4,11 +4,11 @@ StreamDock is a Windows desktop download manager for direct HTTP and HTTPS links
 
 ## Install on Windows
 
-Run `dist\StreamDock-Setup-0.11.0.exe` on x64 Windows. The installer includes the Python runtime and adds StreamDock to Start and Installed apps. It leaves history, saved parts, and downloads available if you uninstall. The installer is unsigned.
+Run `dist\StreamDock-Setup-0.12.0.exe` on x64 Windows. The installer includes the Python runtime and adds StreamDock to Start and Installed apps. It leaves history, saved parts, and downloads available if you uninstall. The installer is unsigned.
 
 ## Run from source
 
-Install Python 3.10 or newer. Double-click `StreamDock.exe` in the project folder to run without installing. It saves history and settings in `.streamdock-data` in the same folder. If the executable has not been built, run `python tools/build_windows.py` first. No third-party Python packages are required.
+Install Python 3.10 or newer, Node.js 22.12 or newer with npm, and the Microsoft Edge WebView2 Runtime. In a fresh checkout, run `python tools/build_windows.py` to prepare the React assets and the WebView2 loader. Then double-click `StreamDock.exe` in the project folder. It saves history and settings in `.streamdock-data` in the same folder. The download engine uses the Python standard library.
 
 To launch the same portable setup from PowerShell:
 
@@ -24,7 +24,9 @@ The **Queue** menu can pause or resume all applicable downloads, move a selected
 
 The **Time** column shows time remaining for active downloads when file size and speed are available, a start countdown for scheduled downloads, and elapsed time for completed downloads. **Time taken** in the **Completed** view excludes time spent queued or paused. Select a download for the full finish date and time. Older entries show when their history record was saved if duration and finish time were unavailable.
 
-The dashboard shows recent download speed and counts for active, queued, and completed downloads. Filter the list in the sidebar or press **Ctrl+F** to search by file name. Select a transfer to see its progress, estimated time remaining when enough information is available, and current stage. Segmented downloads show each part's measured progress, with arrow buttons to browse more than four parts. The details panel identifies single-connection fallbacks and gives the reason. Progress and view transitions animate when animations are enabled in Windows.
+Drop a direct HTTP or HTTPS link into the dashboard to review it in **New download**. Use the sidebar to switch between status views, including **Scheduled**. Press **Ctrl+F** to search by file name or source host, narrow the list by file type, or sort by queue order, newest, name, or size. During a transfer, the dashboard plots recent download speed and shows counts for active, queued, and completed downloads.
+
+Select a transfer to see its destination, progress, and estimated time remaining when available. Use **Details** or **Ctrl+I** to show or hide the panel. The **Queue** menu also contains the selected transfer's main action and **Open folder**. Segmented downloads show each part's measured progress, with arrow buttons to browse more than four parts. The details panel identifies single-connection fallbacks and gives the reason. Progress and view transitions animate when animations are enabled in Windows.
 
 Normal and Segmented downloads can resume saved bytes after a pause or app restart if the server supplies a matching strong ETag and the expected byte range. Normal downloads start fresh when those checks fail. Segmented falls back to one connection when the server cannot provide safe ranges. During parallel assembly, the destination drive needs room for both the saved parts and the complete file. The installed app stores history under `%LOCALAPPDATA%\StreamDock`.
 
@@ -46,7 +48,10 @@ The project phases cover the backend, transfer algorithm, desktop workflow, and 
 | Task | Command |
 | --- | --- |
 | Run integration tests | `python -m unittest discover -s tests -v` |
+| Test browser handoff | `node --test tests/test_browser_prompt.js` |
 | Benchmark block and connection settings on a simulated local server | `python tools/benchmark.py` |
-| Build the WPF app, portable launcher, and installer | `python tools/build_windows.py` |
+| Build the React desktop interface, portable launcher, and installer | `python tools/build_windows.py` |
 
-The first installer build downloads and verifies the official Windows x64 Python archive, then caches it under `dist`.
+The desktop interface lives in `ui/`. The Windows host loads the bundled HTML, CSS, and React in WebView2 and connects it to the Python download engine. To regenerate the editable design, import `design/figma/manifest.json` as a development plugin in Figma Desktop. Run it in a Figma Design file and choose `ui/src/assets/crystal.jpg` when prompted.
+
+The first installer build downloads and verifies the official Windows x64 Python archive and WebView2 SDK and caches them under `dist`. The installer uses the WebView2 Runtime installed on Windows.

@@ -21,6 +21,8 @@ internal abstract class Sheet
         Window = Views.Load<Window>("Sheet");
         Window.Owner = owner;
         Window.Title = title;
+        Window.MaxHeight = Math.Min(Window.MaxHeight, SystemParameters.WorkArea.Height);
+        Window.MaxWidth = SystemParameters.WorkArea.Width;
         Window.Find<TextBlock>("SheetTitle").Text = title;
         Fields = Window.Find<StackPanel>("Fields");
         errorMessage = Window.Find<TextBlock>("ErrorMessage");
@@ -55,13 +57,23 @@ internal abstract class Sheet
     protected void Caption(string value, UIElement target = null)
     {
         Fields.Children.Add(new Label { Content = value, Target = target, Padding = new Thickness(0),
-            FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 10, 0, 4),
+            FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, Fields.Children.Count == 0 ? 0 : 12, 0, 5),
             Foreground = (Brush)Window.FindResource("Ink") });
+    }
+
+    protected void Section(string heading = null)
+    {
+        if (Fields.Children.Count > 0)
+            Fields.Children.Add(new Border { Height = 1, Background = (Brush)Window.FindResource("Line"),
+                Margin = new Thickness(0, 17, 0, heading == null ? 0 : 12) });
+        if (heading != null)
+            Fields.Children.Add(new TextBlock { Text = heading, FontSize = 16, FontWeight = FontWeights.SemiBold,
+                Margin = new Thickness(0, 0, 0, 6), Foreground = (Brush)Window.FindResource("Ink") });
     }
 
     protected static TextBox Input(string value, string label)
     {
-        var result = new TextBox { Text = value, MinHeight = 32 };
+        var result = new TextBox { Text = value, MinHeight = 34 };
         AutomationProperties.SetName(result, label);
         return result;
     }
@@ -71,7 +83,8 @@ internal abstract class Sheet
         var folder = Input(destination, label);
         Caption(label, folder);
         var row = new DockPanel();
-        var browse = new Button { Content = "Browse…", Margin = new Thickness(7, 0, 0, 0) };
+        var browse = new Button { Content = "Browse…", MinWidth = 78, Margin = new Thickness(8, 0, 0, 0) };
+        AutomationProperties.SetName(browse, "Browse for " + label.ToLowerInvariant() + " folder");
         DockPanel.SetDock(browse, Dock.Right);
         row.Children.Add(browse);
         row.Children.Add(folder);
@@ -103,7 +116,7 @@ internal abstract class Sheet
     protected Func<string> MethodField()
     {
         Caption("Download method");
-        var methods = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 4, 0, 4) };
+        var methods = new WrapPanel { Margin = new Thickness(0, 2, 0, 5) };
         var normal = new RadioButton { Content = "Normal", GroupName = "Method", IsChecked = true, Margin = new Thickness(0, 0, 21, 0) };
         var segmented = new RadioButton { Content = "Segmented", GroupName = "Method", Margin = new Thickness(0, 0, 21, 0) };
         var automatic = new RadioButton { Content = "Auto", GroupName = "Method" };
@@ -132,22 +145,24 @@ internal sealed class DownloadSheet : Sheet
     public string Destination { get { return folder.Text.Trim(); } }
     public string TransferId { get; private set; }
 
-    public DownloadSheet(Window owner, Backend backend, string destination, BrowserLink handoff, bool folderRules = false)
+    public DownloadSheet(Window owner, Backend backend, string destination, BrowserLink handoff,
+                         bool folderRules = false, string droppedUrl = null)
         : base(owner, handoff == null ? "New download" : "Download from browser", "Start download")
     {
         this.backend = backend;
         link = handoff;
-        url = Input(handoff == null ? ClipboardUrl() : handoff.url, "Download link");
+        url = Input(handoff == null ? droppedUrl ?? ClipboardUrl() : handoff.url, "Download link");
         Caption("Download link", url);
         Fields.Children.Add(url);
-
-        folder = FolderField(destination);
-        automaticFolders = FolderRulesField(folder, folderRules);
 
         fileName = Input("", "File name (optional)");
         Caption("File name (optional)", fileName);
         Fields.Children.Add(fileName);
 
+        folder = FolderField(destination);
+        automaticFolders = FolderRulesField(folder, folderRules);
+
+        Section();
         selectedMethod = MethodField();
         schedule = new ScheduleField(Fields, handoff == null || !handoff.automatic);
         Window.Loaded += delegate { (handoff == null ? url : folder).Focus(); };
@@ -170,13 +185,19 @@ internal sealed class DownloadSheet : Sheet
         try
         {
             if (!Clipboard.ContainsText()) return "";
-            string value = Clipboard.GetText().Trim();
-            Uri parsed;
-            if (!value.Any(Char.IsWhiteSpace) && Uri.TryCreate(value, UriKind.Absolute, out parsed)
-                && (parsed.Scheme == Uri.UriSchemeHttp || parsed.Scheme == Uri.UriSchemeHttps)) return value;
+            return DownloadUrl(Clipboard.GetText()) ?? "";
         }
         catch (ExternalException) { }
         return "";
+    }
+
+    internal static string DownloadUrl(string text)
+    {
+        if (String.IsNullOrWhiteSpace(text)) return null;
+        string value = text.Trim();
+        Uri parsed;
+        return !value.Any(Char.IsWhiteSpace) && Uri.TryCreate(value, UriKind.Absolute, out parsed)
+            && (parsed.Scheme == Uri.UriSchemeHttp || parsed.Scheme == Uri.UriSchemeHttps) ? value : null;
     }
 }
 
@@ -191,6 +212,7 @@ internal sealed class SettingsSheet : Sheet
     {
         this.backend = backend;
         Preferences initial = snapshot.settings;
+        Section("Transfer limits");
         string[] labels = { "Active downloads", "Connections per segmented download", "Connections per host", "Speed limit (KiB/s, 0 for unlimited)" };
         int[] values = { initial.active, initial.workers, initial.per_host, initial.speed_kib };
         inputs = new TextBox[labels.Length];
@@ -198,7 +220,8 @@ internal sealed class SettingsSheet : Sheet
         {
             var field = Input(values[i].ToString(), labels[i]);
             var row = new DockPanel { Margin = new Thickness(0, 0, 0, 8) };
-            field.Width = 86;
+            field.Width = 80;
+            field.TextAlignment = TextAlignment.Right;
             field.Margin = new Thickness(8, 0, 0, 0);
             DockPanel.SetDock(field, Dock.Right);
             row.Children.Add(field);
@@ -211,7 +234,7 @@ internal sealed class SettingsSheet : Sheet
         liveConnections = new TextBlock { TextWrapping = TextWrapping.Wrap, Style = (Style)Window.FindResource("Hint") };
         Fields.Children.Add(liveConnections);
         ShowConnections(snapshot.connections);
-        Caption("Automatic download folders");
+        Section("Automatic download folders");
         Fields.Children.Add(new TextBlock
         {
             Text = "Rules use the file extension from the name you enter or the download link.",
