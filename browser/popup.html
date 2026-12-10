@@ -9,8 +9,8 @@
       --ink: #18243c;
       --muted: #43536e;
       --line: #6376a736;
-      --accent: #5045b5;
-      --paper: #eff1ff;
+      --accent: #096c59;
+      --paper: #edf4f0;
       --canvas: #ffffff5c;
     }
     * { box-sizing: border-box; }
@@ -18,7 +18,7 @@
       margin: 0;
       width: 320px;
       color: var(--ink);
-      background: linear-gradient(148deg, #f7f7ff, #ced1fa 45%, #bcecf1);
+      background: #f4f8f6;
       font: 14px/1.5 "Segoe UI", system-ui, sans-serif;
     }
     header { display: flex; align-items: center; gap: 10px; padding: 16px 20px; background: #ffffff7d; border-bottom: 1px solid var(--line); color: var(--ink); }
@@ -57,7 +57,7 @@
 <body>
   <header><img src="icon128.png" width="28" height="28" alt=""><h1>StreamDock</h1></header>
   <main>
-    <label>Offer StreamDock for downloads
+    <label title="Show a choice to use StreamDock when an eligible browser download begins.">Offer StreamDock for downloads
       <input id="offers" type="checkbox" role="switch" aria-describedby="offer-help" disabled>
     </label>
     <p id="offer-help">Your browser keeps downloading until you choose StreamDock. Confirm the destination in the desktop app.</p>
