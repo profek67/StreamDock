@@ -2,6 +2,12 @@
 
 StreamDock is a Windows desktop download manager for direct HTTP and HTTPS links. It queues downloads, lets you choose single-connection or segmented transfers, and keeps a local transfer history.
 
+## What happens on your computer
+
+Open **Download help** in the sidebar for a walkthrough. StreamDock uses Windows networking to request a file from a website. The local download service waits for a free slot, writes incoming bytes to disk, then places the finished file in the folder you chose. **Open file** asks Windows to launch it with the associated app. **Open folder** shows the destination in File Explorer.
+
+**Pause** keeps partial data so the app can try to continue later. **Cancel download** discards partial progress. **Remove from history** clears the entry and leaves any finished file on disk. The speed and connection limits in Settings apply to StreamDock downloads. For a scheduled download, leave the computer awake and StreamDock running. With downloads queued or running, closing the window leaves the app in the notification area near the clock.
+
 ## Install on Windows
 
 Run `dist\StreamDock-Setup-0.12.0.exe` on x64 Windows. The installer includes the Python runtime and adds StreamDock to Start and Installed apps. It leaves history, saved parts, and downloads available if you uninstall. The installer is unsigned.
@@ -18,15 +24,15 @@ python -m streamdock --data-dir .streamdock-data
 
 Choose **New download**, paste a link, select a folder, and pick a download method. **Normal** uses one connection and remains the default. **Segmented** requests byte ranges in parallel and assembles them into one file. **Auto** chooses Segmented for eligible files of at least 8 MiB when multiple workers are available. Choose **Start download** to queue it. Select a transfer to pause, resume, retry, or open the file or folder. **Ctrl+N** opens the download form.
 
-Use **Batch links** to paste one URL per line. **Preview links** shows valid, duplicate, and invalid entries before **Queue links** adds the eligible downloads. Duplicate detection compares the URL and destination folder. In either download form, **Schedule for later** sets a local start date and time. Closing the window with active or queued work keeps StreamDock running in the Windows tray. Use the tray menu to reopen or exit StreamDock. Downloads that came due while StreamDock was closed can start when you reopen it.
+Use **Add multiple links** to paste one URL per line. **Preview links** shows valid, duplicate, and invalid entries before **Queue links** adds the eligible downloads. Duplicate detection compares the URL and destination folder. In either download form, **Schedule for later** sets a local start date and time. Closing the window with active or queued work keeps StreamDock running in the Windows tray. Use the tray menu to reopen or exit StreamDock. Downloads that came due while StreamDock was closed can start when you reopen it.
 
-The **Queue** menu can pause or resume all applicable downloads, move a selected queued transfer to the top, and copy a download link. **Cancel download** clears its partial progress and keeps the record in **Canceled**, where **Restart** starts from the beginning. Removing a record keeps completed files. To check a completed file, select **Queue** → **Verify file** and enter the publisher’s SHA-256 checksum.
+The **Queue actions** menu can pause or resume all applicable downloads, move a selected queued transfer to the top, and copy a download link. **Cancel download** clears its partial progress and keeps the record in **Canceled**, where **Restart** starts from the beginning. Removing a record keeps completed files. To check a completed file, select **Queue actions** → **Verify file** and enter the publisher’s SHA-256 checksum.
 
 The **Time** column shows time remaining for active downloads when file size and speed are available, a start countdown for scheduled downloads, and elapsed time for completed downloads. **Time taken** in the **Completed** view excludes time spent queued or paused. Select a download for the full finish date and time. Older entries show when their history record was saved if duration and finish time were unavailable.
 
 Drop a direct HTTP or HTTPS link into the dashboard to review it in **New download**. Use the sidebar to switch between status views, including **Scheduled**. Press **Ctrl+F** to search by file name or source host, narrow the list by file type, or sort by queue order, newest, name, or size. During a transfer, the dashboard plots recent download speed and shows counts for active, queued, and completed downloads.
 
-Select a transfer to see its destination, progress, and estimated time remaining when available. Use **Details** or **Ctrl+I** to show or hide the panel. The **Queue** menu also contains the selected transfer's main action and **Open folder**. Segmented downloads show each part's measured progress, with arrow buttons to browse more than four parts. The details panel identifies single-connection fallbacks and gives the reason. Progress and view transitions animate when animations are enabled in Windows.
+Select a transfer to see its destination, progress, and estimated time remaining when available. Use **Details** or **Ctrl+I** to show or hide the panel. The **Queue actions** menu also contains the selected transfer's main action and **Open folder**. Segmented downloads show each part's measured progress, with arrow buttons to browse more than four parts. The details panel identifies single-connection fallbacks and gives the reason. Progress and view transitions animate when animations are enabled in Windows.
 
 Normal and Segmented downloads can resume saved bytes after a pause or app restart if the server supplies a matching strong ETag and the expected byte range. Normal downloads start fresh when those checks fail. Segmented falls back to one connection when the server cannot provide safe ranges. During parallel assembly, the destination drive needs room for both the saved parts and the complete file. The installed app stores history under `%LOCALAPPDATA%\StreamDock`.
 
