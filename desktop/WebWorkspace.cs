@@ -19,8 +19,8 @@ internal sealed class WebWorkspace
     private const int DwmCaptionColor = 35;
     private const int DwmTextColor = 36;
     // Match the first background stop in the WebView so the client joins the native caption.
-    private static readonly Color CaptionColor = Color.FromRgb(218, 226, 250);
-    private static readonly Color TitleColor = Color.FromRgb(24, 36, 60);
+    private static readonly Color CaptionColor = Color.FromRgb(244, 247, 246);
+    private static readonly Color TitleColor = Color.FromRgb(24, 51, 47);
     private static readonly HashSet<string> EngineActions = new HashSet<string>
     {
         "add", "preview_batch", "add_batch", "pause", "resume", "cancel", "pause_all",
@@ -30,7 +30,7 @@ internal sealed class WebWorkspace
     private readonly WebView2 browser = new WebView2();
     private readonly TrayIcon tray;
     private readonly JavaScriptSerializer json = new JavaScriptSerializer { MaxJsonLength = Int32.MaxValue };
-    private readonly string assets, profile;
+    private readonly string assets, profile, browserExecutableFolder = null;
     private HashSet<string> completed;
     private bool closing, allowClose, exitRequested, choosingFolder;
     public Window Window { get; private set; }
@@ -39,6 +39,15 @@ internal sealed class WebWorkspace
     {
         this.backend = backend;
         assets = Path.Combine(root, "ui", "dist");
+#if PORTABLE
+        string runtimeRoot = Path.Combine(root, "dist", "webview2-runtime");
+        string runtimeConfig = Path.Combine(runtimeRoot, "path.txt");
+        if (Environment.Is64BitProcess && File.Exists(runtimeConfig))
+        {
+            string runtime = Path.Combine(runtimeRoot, File.ReadAllText(runtimeConfig).Trim());
+            if (File.Exists(Path.Combine(runtime, "msedgewebview2.exe"))) browserExecutableFolder = runtime;
+        }
+#endif
         profile = Path.Combine(data ?? Path.Combine(Environment.GetFolderPath(
             Environment.SpecialFolder.LocalApplicationData), "StreamDock"), "webview");
         if (!File.Exists(Path.Combine(assets, "index.html")))
@@ -82,7 +91,7 @@ internal sealed class WebWorkspace
         Window.Loaded -= Start;
         try
         {
-            var environment = await CoreWebView2Environment.CreateAsync(null, profile);
+            var environment = await CoreWebView2Environment.CreateAsync(browserExecutableFolder, profile);
             if (closing) return;
             await browser.EnsureCoreWebView2Async(environment);
             if (closing) return;
